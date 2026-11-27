@@ -1,0 +1,411 @@
+{{ define "types" -}}
+type _apicRuntime struct{}
+
+var _apic _apicRuntime
+
+{{- if .Envelope }}
+type _apicEnvelope struct {
+	OK          bool            `json:{{ printf "%q" .Envelope.OKField }}`
+	Result      json.RawMessage `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ResultField) }}`
+{{- if .Envelope.ErrorCodeField }}
+	ErrorCode   int             `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ErrorCodeField) }}`
+{{- end }}
+{{- if .Envelope.DescriptionField }}
+	Description string          `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.DescriptionField) }}`
+{{- end }}
+{{- if .Envelope.ParametersType }}
+	Parameters  *{{ .Envelope.ParametersType }} `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ParametersField) }}`
+{{- end }}
+}
+{{- end }}
+
+type _apicOverlapSpec struct {
+	alloc func() any
+	known []string
+	req   []string
+}
+
+func (_apicRuntime) readJSON(r io.Reader, dst any) (int64, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, 10<<20))
+	if err != nil {
+		return int64(len(raw)), err
+	}
+	return int64(len(raw)), json.Unmarshal(raw, dst)
+}
+
+// IntOrString represents fields accepting either a 64-bit integer or a string identifier.
+type IntOrString struct {
+	Int64  int64
+	Str    string
+	IsText bool
+}
+
+func Int64ID(v int64) IntOrString   { return IntOrString{Int64: v} }
+func StringID(v string) IntOrString { return IntOrString{Str: v, IsText: true} }
+
+func (v IntOrString) MarshalJSON() ([]byte, error) {
+	if v.IsText {
+		return json.Marshal(v.Str)
+	}
+	return strconv.AppendInt(nil, v.Int64, 10), nil
+}
+
+func (v *IntOrString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &v.Str); err != nil {
+			return err
+		}
+		v.IsText = true
+		return nil
+	}
+	v.IsText = false
+	return json.Unmarshal(trimmed, &v.Int64)
+}
+
+func (v IntOrString) formString() string {
+	if v.IsText {
+		return v.Str
+	}
+	return strconv.FormatInt(v.Int64, 10)
+}
+
+// InputFile represents a file sent by ID/URL or uploaded via multipart/form-data.
+type InputFile struct {
+	Value    string
+	Filename string
+	Data     []byte
+	Reader   io.Reader
+}
+
+func FileFromID(fileID string) InputFile                  { return InputFile{Value: fileID} }
+func FileFromURL(rawURL string) InputFile                 { return InputFile{Value: rawURL} }
+func FileFromBytes(filename string, data []byte) InputFile { return InputFile{Filename: filename, Data: data} }
+func FileFromReader(filename string, r io.Reader) InputFile {
+	return InputFile{Filename: filename, Reader: r}
+}
+
+func (f InputFile) isUpload() bool { return len(f.Data) > 0 || f.Reader != nil }
+
+func (f InputFile) openReader() io.Reader {
+	if f.Reader != nil {
+		return f.Reader
+	}
+	return bytes.NewReader(f.Data)
+}
+
+func (f InputFile) MarshalJSON() ([]byte, error) { return json.Marshal(f.Value) }
+
+func (f *InputFile) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return json.Unmarshal(trimmed, &f.Value)
+}
+
+// APIError represents an error returned by the remote API.
+type APIError struct {
+	ErrorCode   int    `json:"error_code"`
+	Description string `json:"description"`
+{{- if and .Envelope .Envelope.ParametersType }}
+	Parameters  *{{ .Envelope.ParametersType }} `json:"parameters,omitempty"`
+{{- end }}
+}
+
+func (e *APIError) Error() string {
+{{- if .Envelope }}
+	return fmt.Sprintf("%s %d: %s", {{ printf "%q" .Envelope.ErrorPrefix }}, e.ErrorCode, e.Description)
+{{- else }}
+	return fmt.Sprintf("api error %d: %s", e.ErrorCode, e.Description)
+{{- end }}
+}
+
+func (_apicRuntime) isNilVariant(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+func (_apicRuntime) marshalRawOrNull(raw json.RawMessage) ([]byte, error) {
+	if len(raw) > 0 {
+		return raw, nil
+	}
+	return []byte("null"), nil
+}
+
+func (_apicRuntime) marshalVariant(v any, discProp, discConst string) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil || discProp == "" || discConst == "" {
+		return raw, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return raw, nil
+	}
+	if existing, ok := obj[discProp]; !ok || string(bytes.TrimSpace(existing)) == `""` {
+		tagBytes, _ := json.Marshal(discConst)
+		obj[discProp] = tagBytes
+		return json.Marshal(obj)
+	}
+	return raw, nil
+}
+
+func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *json.RawMessage, valDst any, alloc func(string) any) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	*rawDst = append((*rawDst)[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return err
+	}
+	rawTag, ok := obj[prop]
+	if !ok {
+		return nil
+	}
+	var tag string
+	if err := json.Unmarshal(rawTag, &tag); err != nil {
+		return err
+	}
+	ptr := alloc(tag)
+	if ptr == nil {
+		return nil
+	}
+	if err := json.Unmarshal(trimmed, ptr); err != nil {
+		return err
+	}
+	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	return nil
+}
+
+func (_apicRuntime) unmarshalOverlap(data []byte, rawDst *json.RawMessage, valDst any, specs []_apicOverlapSpec) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	*rawDst = append((*rawDst)[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawObj); err != nil {
+		return err
+	}
+	bestIdx, bestScore := -1, -1
+	for i, sp := range specs {
+		if s := _apic.countJSONKeyOverlap(rawObj, sp.known, sp.req); s > bestScore {
+			bestIdx, bestScore = i, s
+		}
+	}
+	if bestIdx < 0 {
+		return nil
+	}
+	ptr := specs[bestIdx].alloc()
+	if err := json.Unmarshal(trimmed, ptr); err != nil {
+		return err
+	}
+	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	return nil
+}
+
+func (_apicRuntime) countJSONKeyOverlap(rawObj map[string]json.RawMessage, knownKeys []string, reqKeys []string) int {
+	for _, rk := range reqKeys {
+		if _, ok := rawObj[rk]; !ok {
+			return -1
+		}
+	}
+	score := 0
+	for _, k := range knownKeys {
+		if _, ok := rawObj[k]; ok {
+			score++
+		}
+	}
+	return score
+}
+
+{{ range .Schemas -}}
+{{- if .Struct -}}
+{{- if .Struct.Doc }}
+// {{ .Struct.Name }}: {{ .Struct.Doc }}
+{{- end }}
+type {{ .Struct.Name }} struct {
+{{- range .Struct.Fields }}
+	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
+{{- end }}
+}
+
+{{ else if .Union -}}
+{{- $u := .Union -}}
+{{- if $u.Doc }}
+// {{ $u.Name }}: {{ $u.Doc }}
+{{- end }}
+type {{ $u.Name }} struct {
+	Value {{ $u.VariantIface }}
+	Raw   json.RawMessage
+}
+
+type {{ $u.VariantIface }} interface {
+	{{ $u.MarkerMethod }}() string
+}
+
+{{ range $u.Variants -}}
+func ({{ .TypeName }}) {{ $u.MarkerMethod }}() string { return {{ printf "%q" .Tag }} }
+{{ end }}
+func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
+	if _apic.isNilVariant(u.Value) {
+		return _apic.marshalRawOrNull(u.Raw)
+	}
+	return _apic.marshalVariant(u.Value, {{ printf "%q" $u.DiscriminatorProp }}, u.Value.{{ $u.MarkerMethod }}())
+}
+
+func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
+{{- if $u.DiscriminatorProp }}
+	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
+		switch tag {
+{{- range $u.DiscriminatorCases }}
+		case {{ printf "%q" .Tag }}:
+			return &{{ .TypeName }}{}
+{{- end }}
+		default:
+			return nil
+		}
+	})
+{{- else if $u.ConstRule }}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	u.Raw = append(u.Raw[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+	var peek struct {
+		Field *int64 `json:{{ printf "%q" $u.ConstRule.JSONField }}`
+	}
+	if err := json.Unmarshal(trimmed, &peek); err != nil {
+		return err
+	}
+	if peek.Field != nil && *peek.Field == {{ $u.ConstRule.ConstValue }} {
+		var v {{ $u.ConstRule.MatchedVariant }}
+		if err := json.Unmarshal(trimmed, &v); err != nil {
+			return err
+		}
+		u.Value = v
+		return nil
+	}
+	var v {{ $u.ConstRule.OtherVariant }}
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	u.Value = v
+	return nil
+{{- else }}
+	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
+{{- range $u.OverlapCases }}
+		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
+{{- end }}
+	})
+{{- end }}
+}
+
+{{ end -}}
+{{ end -}}
+
+{{ range .ParamStructs -}}
+type {{ .Name }} struct {
+{{- range .Fields }}
+	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
+{{- end }}
+}
+
+{{ end -}}
+
+{{ range .InlineUnions -}}
+{{- $iu := . -}}
+{{- if $iu.AllRefs -}}
+type {{ $iu.Name }} struct {
+	Value {{ $iu.VariantIface }}
+	Raw   json.RawMessage
+}
+
+type {{ $iu.VariantIface }} interface {
+	{{ $iu.MarkerMethod }}() string
+}
+
+{{ range $iu.Variants -}}
+func ({{ .TypeName }}) {{ $iu.MarkerMethod }}() string { return {{ printf "%q" .Tag }} }
+{{ end }}
+func (u {{ $iu.Name }}) MarshalJSON() ([]byte, error) {
+	if _apic.isNilVariant(u.Value) {
+		return _apic.marshalRawOrNull(u.Raw)
+	}
+	return _apic.marshalVariant(u.Value, {{ printf "%q" $iu.DiscriminatorProp }}, u.Value.{{ $iu.MarkerMethod }}())
+}
+
+func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
+{{- if $iu.DiscriminatorProp }}
+	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $iu.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
+		switch tag {
+{{- range $iu.DiscriminatorCases }}
+		case {{ printf "%q" .Tag }}:
+			return &{{ .TypeName }}{}
+{{- end }}
+		default:
+			return nil
+		}
+	})
+{{- else }}
+	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
+{{- range $iu.OverlapCases }}
+		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
+{{- end }}
+	})
+{{- end }}
+}
+
+{{ else -}}
+type {{ $iu.Name }} struct {
+{{- range $iu.Branches }}
+	{{ .FieldName }} *{{ .GoType }}
+{{- end }}
+}
+
+func (u {{ $iu.Name }}) MarshalJSON() ([]byte, error) {
+{{- range $iu.Branches }}
+	if u.{{ .FieldName }} != nil {
+		return json.Marshal(u.{{ .FieldName }})
+	}
+{{- end }}
+	return []byte("null"), nil
+}
+
+func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+{{- range $iu.Branches }}
+	if {{ .PrefixCond }} {
+		var v {{ .GoType }}
+		if err := json.Unmarshal(trimmed, &v); err == nil {
+			u.{{ .FieldName }} = &v
+			return nil
+		}
+	}
+{{- end }}
+	return fmt.Errorf("cannot unmarshal %s into {{ $iu.Name }}", string(trimmed))
+}
+
+{{ end -}}
+{{ end -}}
+{{- end }}

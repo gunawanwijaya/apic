@@ -1,0 +1,64 @@
+{{ define "mock" -}}
+// MockCall records a single method invocation against MockClient.
+type MockCall struct {
+	Method string
+	Params any
+}
+
+// MockClient is a concurrency-safe test double satisfying APIClient and APIServer.
+type MockClient struct {
+	mu    sync.Mutex
+	calls []MockCall
+{{- range .Methods }}
+	{{ .GoName }}Func func(ctx context.Context{{ if .HasParams }}, params {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error)
+{{- end }}
+}
+
+func (m *MockClient) recordCall(method string, params any) {
+	m.mu.Lock()
+	m.calls = append(m.calls, MockCall{Method: method, Params: params})
+	m.mu.Unlock()
+}
+
+func (m *MockClient) RecordedCalls() []MockCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]MockCall, len(m.calls))
+	copy(out, m.calls)
+	return out
+}
+
+func (m *MockClient) ResetCalls() {
+	m.mu.Lock()
+	m.calls = nil
+	m.mu.Unlock()
+}
+
+func _apicMock[P any, R any](m *MockClient, ctx context.Context, method string, params P, fn func(context.Context, P) (R, error)) (R, error) {
+	m.recordCall(method, params)
+	if fn != nil {
+		return fn(ctx, params)
+	}
+	var zero R
+	return zero, &APIError{ErrorCode: 501, Description: method + " not mocked"}
+}
+
+func _apicMockNoParams[R any](m *MockClient, ctx context.Context, method string, fn func(context.Context) (R, error)) (R, error) {
+	m.recordCall(method, nil)
+	if fn != nil {
+		return fn(ctx)
+	}
+	var zero R
+	return zero, &APIError{ErrorCode: 501, Description: method + " not mocked"}
+}
+
+{{ range .Methods -}}
+func (m *MockClient) {{ .GoName }}(ctx context.Context{{ if .HasParams }}, params {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error) {
+{{- if .HasParams }}
+	return _apicMock(m, ctx, {{ printf "%q" .OperationID }}, params, m.{{ .GoName }}Func)
+{{- else }}
+	return _apicMockNoParams(m, ctx, {{ printf "%q" .OperationID }}, m.{{ .GoName }}Func)
+{{- end }}
+}
+{{ end -}}
+{{- end }}

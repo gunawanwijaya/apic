@@ -1,0 +1,301 @@
+{{ define "server" -}}
+{{- if .ServerSpec.HasPathToken }}
+type _apicTokenKey struct{}
+
+// ServerAuthToken returns the path auth token extracted inside APIServer handlers.
+func ServerAuthToken(ctx context.Context) string {
+	tok, _ := ctx.Value(_apicTokenKey{}).(string)
+	return tok
+}
+{{- end }}
+
+// APIServer defines the typed server contract for OpenAPI provider implementations and httptest sandboxes.
+type APIServer interface {
+{{- range .Methods }}
+	{{ .GoName }}(ctx context.Context{{ if .HasParams }}, params {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error)
+{{- end }}
+}
+
+// UnimplementedAPIServer can be embedded to stub only needed endpoints.
+type UnimplementedAPIServer struct{}
+
+func _apicUnimpl[R any](method string) (R, error) {
+	var zero R
+	return zero, &APIError{ErrorCode: http.StatusNotImplemented, Description: method + " not implemented"}
+}
+
+{{ range .Methods -}}
+func (UnimplementedAPIServer) {{ .GoName }}(context.Context{{ if .HasParams }}, {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error) {
+	return _apicUnimpl[{{ .ReturnType }}]({{ printf "%q" .OperationID }})
+}
+{{ end }}
+
+func _apicHandle[P any, R any](mux *http.ServeMux, pattern string, fn func(context.Context, P) (R, error)) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		var params P
+		if err := _apic.decodeServerRequest(r, &params); err != nil {
+			_apic.writeServerError(w, &APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()})
+			return
+		}
+		res, err := fn(r.Context(), params)
+		if err != nil {
+			_apic.writeServerError(w, err)
+			return
+		}
+		_apic.writeServerResult(w, res)
+	})
+}
+
+func _apicHandleNoParams[R any](mux *http.ServeMux, pattern string, fn func(context.Context) (R, error)) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		res, err := fn(r.Context())
+		if err != nil {
+			_apic.writeServerError(w, err)
+			return
+		}
+		_apic.writeServerResult(w, res)
+	})
+}
+
+// NewServerHandler constructs a stdlib http.Handler serving APIServer endpoints.
+func NewServerHandler(srv APIServer) http.Handler {
+	mux := http.NewServeMux()
+{{- range .Methods }}
+{{- $pat := printf "POST %s" .Path -}}
+{{- if $.ServerSpec.HasPathToken }}{{ $pat = printf "POST /{authSegment}%s" .Path }}{{ end }}
+{{- if .HasParams }}
+	_apicHandle(mux, {{ printf "%q" $pat }}, srv.{{ .GoName }})
+{{- else }}
+	_apicHandleNoParams(mux, {{ printf "%q" $pat }}, srv.{{ .GoName }})
+{{- end }}
+{{- end }}
+{{- if .ServerSpec.HasPathToken }}
+	return _apic.wrapAuthSegmentMux(mux, {{ printf "%q" .ServerSpec.SegmentPrefix }})
+{{- else }}
+	return mux
+{{- end }}
+}
+
+{{- if .ServerSpec.HasPathToken }}
+func (_apicRuntime) wrapAuthSegmentMux(mux *http.ServeMux, prefix string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/")
+		seg, _, ok := strings.Cut(trimmed, "/")
+		if !ok || !strings.HasPrefix(seg, prefix) || len(seg) <= len(prefix) {
+			_apic.writeServerError(w, &APIError{ErrorCode: http.StatusNotFound, Description: "Not Found"})
+			return
+		}
+		ctx := context.WithValue(r.Context(), _apicTokenKey{}, seg[len(prefix):])
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+{{- end }}
+
+func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			return err
+		}
+		return _apic.decodeMultipartStruct(r.MultipartForm, dst)
+	}
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func (_apicRuntime) decodeMultipartStruct(form *multipart.Form, dst any) error {
+	rv := reflect.ValueOf(dst).Elem()
+	rt := rv.Type()
+	for i := 0; i < rv.NumField(); i++ {
+		sf := rt.Field(i)
+		tag, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		fv := rv.Field(i)
+		if fhs := form.File[tag]; len(fhs) > 0 {
+			f, err := _apic.readMultipartFileHeader(fhs[0])
+			if err != nil {
+				return err
+			}
+			_apic.setInputFileValue(fv, f)
+			continue
+		}
+		vals := form.Value[tag]
+		if len(vals) == 0 {
+			continue
+		}
+		if err := _apic.assignMultipartStringField(fv, vals[0]); err != nil {
+			return fmt.Errorf("field %s: %w", tag, err)
+		}
+	}
+	_apic.resolveMultipartAttachments(rv, form.File)
+	return nil
+}
+
+func (_apicRuntime) readMultipartFileHeader(fh *multipart.FileHeader) (InputFile, error) {
+	rc, err := fh.Open()
+	if err != nil {
+		return InputFile{}, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return InputFile{}, err
+	}
+	return InputFile{Filename: fh.Filename, Data: data}, nil
+}
+
+func (_apicRuntime) setInputFileValue(fv reflect.Value, f InputFile) {
+	if fv.Kind() == reflect.Pointer {
+		fv.Set(reflect.ValueOf(&f))
+		return
+	}
+	fv.Set(reflect.ValueOf(f))
+}
+
+func (_apicRuntime) assignMultipartStringField(fv reflect.Value, raw string) error {
+	target := fv
+	if target.Kind() == reflect.Pointer {
+		alloc := reflect.New(target.Type().Elem())
+		target.Set(alloc)
+		target = alloc.Elem()
+	}
+	if target.Type() == reflect.TypeOf(InputFile{}) {
+		target.Set(reflect.ValueOf(InputFile{Value: raw}))
+		return nil
+	}
+	if target.Type() == reflect.TypeOf(IntOrString{}) {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			target.Set(reflect.ValueOf(Int64ID(n)))
+		} else {
+			target.Set(reflect.ValueOf(StringID(raw)))
+		}
+		return nil
+	}
+	switch target.Kind() {
+	case reflect.String:
+		target.SetString(raw)
+		return nil
+	case reflect.Int, reflect.Int64, reflect.Int32:
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return err
+		}
+		target.SetInt(n)
+		return nil
+	case reflect.Bool:
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return err
+		}
+		target.SetBool(b)
+		return nil
+	case reflect.Float64, reflect.Float32:
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return err
+		}
+		target.SetFloat(f)
+		return nil
+	default:
+		return json.Unmarshal([]byte(raw), target.Addr().Interface())
+	}
+}
+
+func (_apicRuntime) resolveMultipartAttachments(v reflect.Value, files map[string][]*multipart.FileHeader) {
+	if !v.IsValid() || len(files) == 0 {
+		return
+	}
+	if v.Type() == reflect.TypeOf(InputFile{}) && v.CanSet() {
+		f := v.Interface().(InputFile)
+		if name, ok := strings.CutPrefix(f.Value, "attach://"); ok {
+			if fhs := files[name]; len(fhs) > 0 {
+				if uploaded, err := _apic.readMultipartFileHeader(fhs[0]); err == nil {
+					uploaded.Value = f.Value
+					v.Set(reflect.ValueOf(uploaded))
+				}
+			}
+		}
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			_apic.resolveMultipartAttachments(v.Elem(), files)
+		}
+	case reflect.Interface:
+		if !v.IsNil() && v.CanSet() {
+			cp := reflect.New(v.Elem().Type()).Elem()
+			cp.Set(v.Elem())
+			_apic.resolveMultipartAttachments(cp, files)
+			v.Set(cp)
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				_apic.resolveMultipartAttachments(v.Field(i), files)
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			_apic.resolveMultipartAttachments(v.Index(i), files)
+		}
+	}
+}
+
+func (_apicRuntime) writeServerResult(w http.ResponseWriter, res any) {
+	w.Header().Set("Content-Type", "application/json")
+{{- if .Envelope }}
+	raw, _ := json.Marshal(map[string]any{
+		{{ printf "%q" .Envelope.OKField }}:     true,
+		{{ printf "%q" .Envelope.ResultField }}: res,
+	})
+{{- else }}
+	raw, _ := json.Marshal(res)
+{{- end }}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (_apicRuntime) writeServerError(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if apiErr, ok := err.(*APIError); ok {
+		code := apiErr.ErrorCode
+		if code < 100 || code > 599 {
+			code = http.StatusBadRequest
+		}
+{{- if .Envelope }}
+		resp := map[string]any{ {{ printf "%q" .Envelope.OKField }}: false}
+{{- if .Envelope.ErrorCodeField }}
+		resp[{{ printf "%q" .Envelope.ErrorCodeField }}] = apiErr.ErrorCode
+{{- end }}
+{{- if .Envelope.DescriptionField }}
+		resp[{{ printf "%q" .Envelope.DescriptionField }}] = apiErr.Description
+{{- end }}
+{{- if .Envelope.ParametersType }}
+		if apiErr.Parameters != nil {
+			resp[{{ printf "%q" .Envelope.ParametersField }}] = apiErr.Parameters
+		}
+{{- end }}
+		raw, _ := json.Marshal(resp)
+{{- else }}
+		raw, _ := json.Marshal(apiErr)
+{{- end }}
+		w.WriteHeader(code)
+		_, _ = w.Write(raw)
+		return
+	}
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+}
+{{- end }}

@@ -1,0 +1,55 @@
+{{ define "webhook" -}}
+{{ range .Webhooks -}}
+{{- if .EmitReaderFrom }}
+var _ io.ReaderFrom = (*{{ .PayloadType }})(nil)
+
+// ReadFrom decodes a JSON {{ .PayloadType }} payload from r, satisfying io.ReaderFrom.
+func (x *{{ .PayloadType }}) ReadFrom(r io.Reader) (int64, error) {
+	return _apic.readJSON(r, x)
+}
+
+// ReadRequest validates an incoming webhook *http.Request{{ if .SecretHeader }} (including {{ .SecretHeader }}){{ end }} and decodes {{ .PayloadType }}.
+func (x *{{ .PayloadType }}) ReadRequest(r *http.Request{{ if .SecretHeader }}, secretToken string{{ end }}) error {
+	if r.Method != http.MethodPost {
+		return &APIError{ErrorCode: http.StatusMethodNotAllowed, Description: "method not allowed"}
+	}
+{{- if .SecretHeader }}
+	if secretToken != "" {
+		got := r.Header.Get({{ printf "%q" .SecretHeader }})
+		if subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) != 1 {
+			return &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
+		}
+	}
+{{- end }}
+	if r.Body == nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "empty webhook body"}
+	}
+	defer r.Body.Close()
+	if _, err := x.ReadFrom(r.Body); err != nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "invalid webhook payload"}
+	}
+	return nil
+}
+{{- end }}
+
+// {{ .HandlerName }} returns a stdlib http.Handler ready to mount on any router/mux.
+func {{ .HandlerName }}({{ if .SecretHeader }}secretToken string, {{ end }}handle func(ctx context.Context, payload *{{ .PayloadType }}) error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var evt {{ .PayloadType }}
+		if err := evt.ReadRequest(r{{ if .SecretHeader }}, secretToken{{ end }}); err != nil {
+			if apiErr, ok := err.(*APIError); ok {
+				http.Error(w, apiErr.Description, apiErr.ErrorCode)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := handle(r.Context(), &evt); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}
+{{ end -}}
+{{- end }}

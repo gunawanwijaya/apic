@@ -1,0 +1,14 @@
+# Compiled binaries
+/bin/
+/apic
+
+# Scratch specs & generated test outputs (never tracked in compiler repo)
+/tmp/
+/out/
+*.openapi.json
+openapi.json
+*_gen.go
+*_gen_test.go
+
+# OS / Editor
+.DS_Store
