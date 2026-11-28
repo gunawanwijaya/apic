@@ -1,6 +1,10 @@
 package openapi
 
-import "strings"
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+)
 
 type Document struct {
 	OpenAPI      string               `json:"openapi"`
@@ -134,18 +138,65 @@ type Components struct {
 
 type Schema struct {
 	Ref                  string             `json:"$ref,omitempty"`
-	Type                 string             `json:"type,omitempty"`
+	Type                 string             `json:"-"`
+	Nullable             bool               `json:"-"`
 	Format               string             `json:"format,omitempty"`
 	Description          string             `json:"description,omitempty"`
+	Enum                 []any              `json:"enum,omitempty"`
 	Const                any                `json:"const,omitempty"`
 	Items                *Schema            `json:"items,omitempty"`
-	Properties           map[string]*Schema `json:"properties,omitempty"`
-	PropertyOrder        []string           `json:"x-apic-field-order,omitempty"`
-	Required             []string           `json:"required,omitempty"`
+	AdditionalProperties *Schema            `json:"additionalProperties,omitempty"`
+	AllOf                []*Schema          `json:"allOf,omitempty"`
 	OneOf                []*Schema          `json:"oneOf,omitempty"`
+	AnyOf                []*Schema          `json:"anyOf,omitempty"`
 	Discriminator        *Discriminator     `json:"discriminator,omitempty"`
-	AdditionalProperties any                `json:"additionalProperties,omitempty"`
-	XKind                string             `json:"x-apic-kind,omitempty"` // e.g., "file"
+	Properties           map[string]*Schema `json:"properties,omitempty"`
+	PropertyOrder        []string           `json:"x-apic-property-order,omitempty"`
+	Required             []string           `json:"required,omitempty"`
+	XKind                string             `json:"x-apic-kind,omitempty"`
+}
+
+func (s *Schema) UnmarshalJSON(data []byte) error {
+	type alias Schema
+	var aux struct {
+		alias
+		RawType json.RawMessage `json:"type"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*s = Schema(aux.alias)
+
+	trimmed := bytes.TrimSpace(aux.RawType)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var str string
+		if err := json.Unmarshal(trimmed, &str); err != nil {
+			return err
+		}
+		if str == "null" {
+			s.Nullable = true
+		} else {
+			s.Type = str
+		}
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		for _, tok := range list {
+			if tok == "null" {
+				s.Nullable = true
+			} else if s.Type == "" {
+				s.Type = tok
+			}
+		}
+	}
+	return nil
 }
 
 type Discriminator struct {

@@ -262,11 +262,28 @@ func (_apicRuntime) countJSONKeyOverlap(rawObj map[string]json.RawMessage, known
 {{- end }}
 
 {{ range .Schemas -}}
-{{- if .Struct -}}
+{{- if .Enum -}}
+{{- if .Enum.Doc }}
+// {{ .Enum.Name }}: {{ .Enum.Doc }}
+{{- end }}
+type {{ .Enum.Name }} {{ .Enum.GoType }}
+{{- if .Enum.Consts }}
+
+const (
+{{- range .Enum.Consts }}
+	{{ .ConstName }} {{ $.Enum.Name }} = {{ .Literal }}
+{{- end }}
+)
+{{- end }}
+
+{{ else if .Struct -}}
 {{- if .Struct.Doc }}
 // {{ .Struct.Name }}: {{ .Struct.Doc }}
 {{- end }}
 type {{ .Struct.Name }} struct {
+{{- range .Struct.Embeds }}
+	{{ . }}
+{{- end }}
 {{- range .Struct.Fields }}
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}

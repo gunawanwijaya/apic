@@ -34,14 +34,28 @@ type webhookView struct {
 	SecretHeader string
 }
 
+type enumConstView struct {
+	ConstName string
+	Literal   string
+}
+
+type enumView struct {
+	Name   string
+	Doc    string
+	GoType string
+	Consts []enumConstView
+}
+
 type schemaView struct {
 	Struct *structView
+	Enum   *enumView
 	Union  *unionView
 }
 
 type structView struct {
 	Name          string
 	Doc           string
+	Embeds        []string
 	Fields        []fieldView
 	HasFile       bool
 	HasUploadBody string
@@ -292,6 +306,54 @@ func buildEnvelopeView(doc *openapi.Document) *envelopeView {
 	return ev
 }
 
+func unionBranches(s *openapi.Schema) []*openapi.Schema {
+	if s == nil {
+		return nil
+	}
+	if len(s.OneOf) > 0 {
+		return s.OneOf
+	}
+	return s.AnyOf
+}
+
+func (e *emitter) buildEnumView(name string, s *openapi.Schema) enumView {
+	goType := "string"
+	if s.Type == "integer" {
+		goType = "int64"
+	}
+	seenConsts := make(map[string]int)
+	var consts []enumConstView
+	for _, raw := range s.Enum {
+		switch v := raw.(type) {
+		case string:
+			cName := uniqueFieldName(name+toExportedIdent(v), seenConsts)
+			consts = append(consts, enumConstView{
+				ConstName: cName,
+				Literal:   fmt.Sprintf("%q", v),
+			})
+		case int64:
+			cName := uniqueFieldName(fmt.Sprintf("%sVal%d", name, v), seenConsts)
+			consts = append(consts, enumConstView{
+				ConstName: cName,
+				Literal:   fmt.Sprintf("%d", v),
+			})
+		case float64:
+			iv := int64(v)
+			cName := uniqueFieldName(fmt.Sprintf("%sVal%d", name, iv), seenConsts)
+			consts = append(consts, enumConstView{
+				ConstName: cName,
+				Literal:   fmt.Sprintf("%d", iv),
+			})
+		}
+	}
+	return enumView{
+		Name:   name,
+		Doc:    cleanDoc(s.Description),
+		GoType: goType,
+		Consts: consts,
+	}
+}
+
 func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	if len(e.doc.Webhooks) == 0 {
 		return nil
@@ -375,9 +437,14 @@ func (e *emitter) buildSchemas() []schemaView {
 	out := make([]schemaView, 0, len(names))
 	for _, name := range names {
 		s := e.doc.Components.Schemas[name]
-		if len(s.OneOf) > 0 {
+		if branches := unionBranches(s); len(branches) > 0 {
 			u := e.buildUnionView(name, s)
 			out = append(out, schemaView{Union: &u})
+			continue
+		}
+		if len(s.Enum) > 0 && len(s.Properties) == 0 && len(s.AllOf) == 0 {
+			ev := e.buildEnumView(name, s)
+			out = append(out, schemaView{Enum: &ev})
 			continue
 		}
 		st := e.buildStructView(name, s, true)
@@ -387,13 +454,54 @@ func (e *emitter) buildSchemas() []schemaView {
 }
 
 func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bool) structView {
-	reqSet := toSet(s.Required)
+	mergedProps := make(map[string]*openapi.Schema)
+	var mergedOrder []string
+	reqSet := make(map[string]bool)
+	var embeds []string
+	seenEmbeds := make(map[string]bool)
+
+	addSchema := func(sub *openapi.Schema) {
+		if sub == nil {
+			return
+		}
+		for _, r := range sub.Required {
+			reqSet[r] = true
+		}
+		for _, propName := range orderedKeys(sub) {
+			if _, exists := mergedProps[propName]; !exists {
+				mergedOrder = append(mergedOrder, propName)
+			}
+			mergedProps[propName] = sub.Properties[propName]
+		}
+	}
+
+	for _, part := range s.AllOf {
+		if part == nil {
+			continue
+		}
+		if part.Ref != "" && e.doc.Components != nil {
+			target := refName(part.Ref)
+			if ts := e.doc.Components.Schemas[target]; ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 && len(ts.Enum) == 0 {
+				if !trackCycles || !e.createsValueCycle(name, target) {
+					if !seenEmbeds[target] {
+						seenEmbeds[target] = true
+						embeds = append(embeds, target)
+					}
+					continue
+				}
+			}
+			addSchema(e.doc.Components.Schemas[target])
+			continue
+		}
+		addSchema(part)
+	}
+	addSchema(s)
+
 	seenGoNames := make(map[string]int)
 	var fields []fieldView
-
-	for _, propName := range orderedKeys(s) {
-		prop := s.Properties[propName]
-		req := reqSet[propName]
+	for _, propName := range mergedOrder {
+		prop := mergedProps[propName]
+		req := reqSet[propName] && !prop.Nullable
 		tag := propName
 		if !req {
 			tag += ",omitzero"
@@ -407,6 +515,7 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 	return structView{
 		Name:   name,
 		Doc:    cleanDoc(s.Description),
+		Embeds: embeds,
 		Fields: fields,
 	}
 }
@@ -901,7 +1010,18 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 		return "string"
 	case "array":
 		return "[]" + e.valueGoType(propHint, s.Items)
+	case "object":
+		if s.AdditionalProperties != nil {
+			valT := e.valueGoType(propHint+"Value", s.AdditionalProperties)
+			return "map[string]" + valT
+		}
+		e.usesRawJSON = true
+		return "json.RawMessage"
 	default:
+		if s.AdditionalProperties != nil {
+			valT := e.valueGoType(propHint+"Value", s.AdditionalProperties)
+			return "map[string]" + valT
+		}
 		e.usesRawJSON = true
 		return "json.RawMessage"
 	}

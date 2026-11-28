@@ -83,7 +83,14 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			}
 		}
 		visitSchema(s.Items)
+		visitSchema(s.AdditionalProperties)
+		for _, sub := range s.AllOf {
+			visitSchema(sub)
+		}
 		for _, sub := range s.OneOf {
+			visitSchema(sub)
+		}
+		for _, sub := range s.AnyOf {
 			visitSchema(sub)
 		}
 		for _, prop := range s.Properties {
