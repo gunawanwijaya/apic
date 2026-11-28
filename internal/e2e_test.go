@@ -99,7 +99,7 @@ Use this method to get the number of members in a chat. Returns Integer on succe
 |-----------|
 |chat_id|Integer or String|Yes|Target chat|
 `,
-			"editmessagetext": `# editMessageText
+			"editmessagetext": `# editmessagetext
 On success, if the edited message is not an inline message, the edited [Message](/bots/api/types/message.md) is returned; otherwise, *True* is returned.
 |Parameter|Type|Required|Description|
 |-----------|
@@ -112,10 +112,7 @@ On success, if the edited message is not an inline message, the edited [Message]
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	code, err := golang.Generate(doc, golang.Options{
-		Package:    "tgbot",
-		Components: map[string]bool{"types": true, "client": true, "webhook": true, "server": true},
-	})
+	code, err := golang.Generate(doc, golang.Options{Package: "tgbot"})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -133,71 +130,100 @@ On success, if the edited message is not an inline message, the edited [Message]
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
-type mockSrv struct {
-	UnimplementedAPIServer
-}
-
-func (mockSrv) SendPhoto(_ context.Context, p SendPhotoParams) (*Message, error) {
-	if !p.ChatID.IsText || p.ChatID.Str != "@golang" {
-		return nil, &APIError{ErrorCode: 400, Description: "bad chat_id"}
-	}
-	if p.Photo.Filename != "ktp.png" || string(p.Photo.Data) != "PNGDATA" {
-		return nil, &APIError{ErrorCode: 400, Description: "missing direct upload bytes"}
-	}
-	return &Message{MessageID: 42, Text: p.Caption}, nil
-}
-
-func (mockSrv) SendMediaGroup(_ context.Context, p SendMediaGroupParams) ([]Message, error) {
-	item, ok := p.Media[0].Value.(InputMediaPhoto)
-	if !ok || string(item.Media.Data) != "ALBUMBYTES" {
-		return nil, &APIError{ErrorCode: 400, Description: "missing attach:// bytes"}
-	}
-	return []Message{ {MessageID: 101} }, nil
-}
-
-func (mockSrv) GetChatMember(_ context.Context, p GetChatMemberParams) (*ChatMember, error) {
-	if p.UserID == 429 {
-		retry := int64(7)
-		return nil, &APIError{
-			ErrorCode:   429,
-			Description: "Too Many Requests",
-			Parameters:  &ResponseParameters{RetryAfter: &retry},
-		}
-	}
-	return &ChatMember{
-		Value: ChatMemberOwner{User: User{ID: p.UserID, IsBot: false, FirstName: "Gunawan"}},
-	}, nil
-}
-
-func (mockSrv) GetChatMemberCount(context.Context, GetChatMemberCountParams) (int64, error) {
-	return 1337, nil
-}
-
-func (mockSrv) EditMessageText(_ context.Context, p EditMessageTextParams) (*MessageOrBool, error) {
-	if p.Text == "inline" {
-		return &MessageOrBool{Bool: new(true)}, nil
-	}
-	return &MessageOrBool{Message: &Message{MessageID: 9, Text: &p.Text}}, nil
-}
-
 func TestClientServerWebhookRoundTrip(t *testing.T) {
-	ts := httptest.NewServer(NewServerHandler(mockSrv{}))
+	var gotUpdateID int64
+
+	srv := NewServer().
+		SendPhoto(func(ctx context.Context, req SendPhotoRequest) (SendPhotoResponse, error) {
+			if ServerAuthToken(ctx) != "123:TOKEN" {
+				return SendPhotoResponse{}, &APIError{ErrorCode: 401, Description: "bad token"}
+			}
+			if req.ChatID.String == nil || *req.ChatID.String != "@golang" {
+				return SendPhotoResponse{}, &APIError{ErrorCode: 400, Description: "bad chat_id"}
+			}
+			if req.Photo.InputFile == nil || req.Photo.InputFile.Filename != "ktp.png" {
+				return SendPhotoResponse{}, &APIError{ErrorCode: 400, Description: "missing InputFile"}
+			}
+			raw, _ := io.ReadAll(req.Photo.InputFile)
+			if string(raw) != "PNGDATA" {
+				return SendPhotoResponse{}, &APIError{ErrorCode: 400, Description: "missing direct upload bytes"}
+			}
+			return SendPhotoResponse{Message: Message{MessageID: 42, Text: req.Caption}}, nil
+		}).
+		SendMediaGroup(func(_ context.Context, req SendMediaGroupRequest) (SendMediaGroupResponse, error) {
+			item, ok := req.Media[0].Value.(InputMediaPhoto)
+			if !ok || item.Media.InputFile == nil {
+				return SendMediaGroupResponse{}, &APIError{ErrorCode: 400, Description: "missing attach:// InputFile"}
+			}
+			raw, _ := io.ReadAll(item.Media.InputFile)
+			if string(raw) != "ALBUMBYTES" {
+				return SendMediaGroupResponse{}, &APIError{ErrorCode: 400, Description: "missing attach:// bytes"}
+			}
+			return SendMediaGroupResponse{Result: []Message{{MessageID: 101}}}, nil
+		}).
+		GetChatMember(func(_ context.Context, req GetChatMemberRequest) (GetChatMemberResponse, error) {
+			if req.UserID == 429 {
+				retry := int64(7)
+				return GetChatMemberResponse{}, &APIError{
+					ErrorCode:   429,
+					Description: "Too Many Requests",
+					Parameters:  &ResponseParameters{RetryAfter: &retry},
+				}
+			}
+			return GetChatMemberResponse{
+				ChatMember: ChatMember{
+					Value: ChatMemberOwner{User: User{ID: req.UserID, IsBot: false, FirstName: "Gunawan"}},
+				},
+			}, nil
+		}).
+		GetChatMemberCount(func(context.Context, GetChatMemberCountRequest) (GetChatMemberCountResponse, error) {
+			return GetChatMemberCountResponse{Result: 1337}, nil
+		}).
+		Webhook("s3cr3t", func(_ context.Context, u *Update) error {
+			gotUpdateID = u.UpdateID
+			return nil
+		})
+	// Note: Editmessagetext is intentionally left unwired at first to verify 501 Not Implemented.
+
+	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	cli := NewClient("123:TOKEN", WithBaseURL(ts.URL), WithHTTPClient(ts.Client()))
+	hc := ts.Client()
+	hc.Transport = ServerVarTransport{
+		Base: hc.Transport,
+		Vars: map[string]string{"token": "123:TOKEN"},
+	}
+	cli := NewClient(hc)
+	cli.BaseURL = ts.URL + "/bot{token}"
 	ctx := context.Background()
 
+	// 0. Unwired endpoint returns 501 Not Implemented instead of 404
+	_, err := cli.Editmessagetext(ctx, EditmessagetextRequest{Text: "unwired"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 Not Implemented, got %v", err)
+	}
+
+	// Wire Editmessagetext dynamically
+	srv.Editmessagetext(func(_ context.Context, req EditmessagetextRequest) (EditmessagetextResponse, error) {
+		if req.Text == "inline" {
+			return EditmessagetextResponse{MessageOrBool: MessageOrBool{Bool: new(true)}}, nil
+		}
+		return EditmessagetextResponse{MessageOrBool: MessageOrBool{Message: &Message{MessageID: 9, Text: &req.Text}}}, nil
+	})
+
 	// 1. Direct multipart InputFile upload
-	msg, err := cli.SendPhoto(ctx, SendPhotoParams{
-		ChatID:  StringID("@golang"),
-		Photo:   FileFromBytes("ktp.png", []byte("PNGDATA")),
+	msg, err := cli.SendPhoto(ctx, SendPhotoRequest{
+		ChatID:  Int64OrString{String: new("@golang")},
+		Photo:   InputFileOrString{InputFile: &InputFile{Filename: "ktp.png", Reader: bytes.NewReader([]byte("PNGDATA"))}},
 		Caption: new("hello"),
 	})
 	if err != nil || msg.MessageID != 42 || *msg.Text != "hello" {
@@ -205,18 +231,20 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 	}
 
 	// 2. Nested attach://file_0 multipart hoisting
-	msgs, err := cli.SendMediaGroup(ctx, SendMediaGroupParams{
-		ChatID: Int64ID(99),
+	msgs, err := cli.SendMediaGroup(ctx, SendMediaGroupRequest{
+		ChatID: Int64OrString{Int64: new(int64(99))},
 		Media: []InputMedia{
-			{Value: InputMediaPhoto{Media: FileFromBytes("a.jpg", []byte("ALBUMBYTES"))}},
+			{Value: InputMediaPhoto{
+				Media: InputFileOrString{InputFile: &InputFile{Filename: "a.jpg", Reader: bytes.NewReader([]byte("ALBUMBYTES"))}},
+			}},
 		},
 	})
-	if err != nil || len(msgs) != 1 || msgs[0].MessageID != 101 {
+	if err != nil || len(msgs.Result) != 1 || msgs.Result[0].MessageID != 101 {
 		t.Fatalf("SendMediaGroup mismatch: msgs=%+v err=%v", msgs, err)
 	}
 
 	// 3. Discriminated union + auto-tag injection + 429 APIError
-	cm, err := cli.GetChatMember(ctx, GetChatMemberParams{ChatID: Int64ID(1), UserID: 7})
+	cm, err := cli.GetChatMember(ctx, GetChatMemberRequest{ChatID: Int64OrString{Int64: new(int64(1))}, UserID: 7})
 	if err != nil {
 		t.Fatalf("GetChatMember: %v", err)
 	}
@@ -225,31 +253,25 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected union value: %#v", cm.Value)
 	}
 
-	_, err = cli.GetChatMember(ctx, GetChatMemberParams{ChatID: Int64ID(1), UserID: 429})
-	var apiErr *APIError
+	_, err = cli.GetChatMember(ctx, GetChatMemberRequest{ChatID: Int64OrString{Int64: new(int64(1))}, UserID: 429})
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != 429 || apiErr.Parameters == nil || *apiErr.Parameters.RetryAfter != 7 {
 		t.Fatalf("expected 429 APIError with retry_after=7, got %v", err)
 	}
 
 	// 4. Integer & dual Message|bool returns
-	n, err := cli.GetChatMemberCount(ctx, GetChatMemberCountParams{ChatID: Int64ID(1)})
-	if err != nil || n != 1337 {
-		t.Fatalf("GetChatMemberCount: n=%d err=%v", n, err)
+	n, err := cli.GetChatMemberCount(ctx, GetChatMemberCountRequest{ChatID: Int64OrString{Int64: new(int64(1))}})
+	if err != nil || n.Result != 1337 {
+		t.Fatalf("GetChatMemberCount: n=%+v err=%v", n, err)
 	}
-	mb, err := cli.EditMessageText(ctx, EditMessageTextParams{Text: "inline"})
+	mb, err := cli.Editmessagetext(ctx, EditmessagetextRequest{Text: "inline"})
 	if err != nil || mb.Bool == nil || !*mb.Bool {
-		t.Fatalf("EditMessageText bool branch failed: %+v err=%v", mb, err)
+		t.Fatalf("Editmessagetext bool branch failed: %+v err=%v", mb, err)
 	}
 
-	// 5. Webhook constant-time secret verification + io.ReaderFrom
-	var gotUpdateID int64
-	wh := NewWebhookHandler("s3cr3t", func(_ context.Context, u *Update) error {
-		gotUpdateID = u.UpdateID
-		return nil
-	})
+	// 5. Webhook constant-time secret verification on Server
 	rec := httptest.NewRecorder()
 	badReq := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewBufferString(` + "`" + `{"update_id":55}` + "`" + `))
-	wh.ServeHTTP(rec, badReq)
+	srv.ServeHTTP(rec, badReq)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on missing secret, got %d", rec.Code)
 	}
@@ -257,14 +279,14 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	okReq := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewBufferString(` + "`" + `{"update_id":55}` + "`" + `))
 	okReq.Header.Set("X-Telegram-Bot-Api-Secret-Token", "s3cr3t")
-	wh.ServeHTTP(rec2, okReq)
+	srv.ServeHTTP(rec2, okReq)
 	if rec2.Code != http.StatusOK || gotUpdateID != 55 {
 		t.Fatalf("webhook failed: code=%d update_id=%d", rec2.Code, gotUpdateID)
 	}
 
 	var directUpd Update
-	if _, err := directUpd.ReadFrom(strings.NewReader(` + "`" + `{"update_id":88}` + "`" + `)); err != nil || directUpd.UpdateID != 88 {
-		t.Fatalf("Update.ReadFrom failed: %+v err=%v", directUpd, err)
+	if err := json.Unmarshal([]byte(` + "`" + `{"update_id":88}` + "`" + `), &directUpd); err != nil || directUpd.UpdateID != 88 {
+		t.Fatalf("json.Unmarshal Update failed: %+v err=%v", directUpd, err)
 	}
 }
 `
@@ -280,7 +302,7 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTreeShakeAndSplitComponents(t *testing.T) {
+func TestTreeShakeAndComponentModes(t *testing.T) {
 	bundle := &tgbot.Bundle{
 		Changelog: "#### November 22, 2026\n##### Bot API 10.5\n",
 		Types: map[string]string{
@@ -300,59 +322,89 @@ func TestTreeShakeAndSplitComponents(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module example.com/split\n\ngo 1.26\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module example.com/modes\n\ngo 1.26\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, comp := range map[string]string{
-		"types_gen.go":  "types",
-		"client_gen.go": "client",
-		"mock_gen.go":   "mock",
-	} {
+	modes := map[string]map[string]bool{
+		"contract":   {"none": true},
+		"clientonly": {"client": true},
+		"serveronly": {"server": true},
+	}
+
+	for pkg, comps := range modes {
 		code, err := golang.Generate(doc, golang.Options{
-			Package:    "split",
-			Components: map[string]bool{comp: true},
+			Package:    pkg,
+			Components: comps,
 			Methods:    []string{"getMe"},
 		})
 		if err != nil {
-			t.Fatalf("Generate %s: %v", comp, err)
+			t.Fatalf("Generate %s: %v", pkg, err)
 		}
-		if name == "types_gen.go" && bytes.Contains(code, []byte("UnusedType")) {
-			t.Fatal("expected UnusedType to be tree-shaken by Methods filter")
+		if bytes.Contains(code, []byte("UnusedType")) {
+			t.Fatalf("%s: expected UnusedType to be tree-shaken by Methods filter", pkg)
 		}
-		if err := os.WriteFile(filepath.Join(tmp, name), code, 0o644); err != nil {
+		if bytes.Contains(code, []byte("InputFile")) || bytes.Contains(code, []byte("mime/multipart")) {
+			t.Fatalf("%s: expected InputFile and multipart to be pruned when unused", pkg)
+		}
+		dir := filepath.Join(tmp, pkg)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pkg+"_gen.go"), code, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	testSrc := `package split_test
+	testSrc := `package modes_test
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
 
-	"example.com/split"
+	"example.com/modes/clientonly"
+	"example.com/modes/contract"
+	"example.com/modes/serveronly"
 )
 
-func TestCrossPackageMock(t *testing.T) {
-	var api split.APIClient = &split.MockClient{
-		GetMeFunc: func(context.Context) (*split.User, error) {
-			return &split.User{ID: 77}, nil
-		},
+type stubContract struct{}
+
+func (stubContract) GetMe(context.Context, contract.GetMeRequest) (contract.GetMeResponse, error) {
+	return contract.GetMeResponse{User: contract.User{ID: 77}}, nil
+}
+
+func TestModesCompileAndInteroperate(t *testing.T) {
+	var api contract.API = stubContract{}
+	res, err := api.GetMe(context.Background(), contract.GetMeRequest{})
+	if err != nil || res.ID != 77 {
+		t.Fatalf("contract API failed: res=%+v err=%v", res, err)
 	}
-	u, err := api.GetMe(context.Background())
-	if err != nil || u.ID != 77 {
-		t.Fatalf("unexpected result: u=%+v err=%v", u, err)
+
+	srv := serveronly.NewServer().GetMe(func(context.Context, serveronly.GetMeRequest) (serveronly.GetMeResponse, error) {
+		return serveronly.GetMeResponse{User: serveronly.User{ID: 99}}, nil
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	hc := ts.Client()
+	hc.Transport = clientonly.ServerVarTransport{Base: hc.Transport, Vars: map[string]string{"token": "tok"}}
+	cli := clientonly.NewClient(hc)
+	cli.BaseURL = ts.URL + "/bot{token}"
+
+	got, err := cli.GetMe(context.Background(), clientonly.GetMeRequest{})
+	if err != nil || got.ID != 99 {
+		t.Fatalf("client->server round-trip failed: got=%+v err=%v", got, err)
 	}
 }
 `
-	if err := os.WriteFile(filepath.Join(tmp, "mock_test.go"), []byte(testSrc), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "modes_test.go"), []byte(testSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	cmd := exec.Command("go", "test", "-race", "./...")
 	cmd.Dir = tmp
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("split package go test failed: %v\n%s", err, string(out))
+		t.Fatalf("modes go test failed: %v\n%s", err, string(out))
 	}
 }

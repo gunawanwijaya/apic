@@ -21,5 +21,12 @@ jobs:
       - name: Run offline parser and self-compiling SDK E2E suite
         run: go test -race -count=1 -v ./...
 
+      - name: Verify offline REST example generation and tests
+        run: |
+          cd examples/rest-openapi
+          go generate .
+          go vet .
+          go test -race -v .
+
       - name: Build apic CLI binary
         run: go build -trimpath -o bin/apic ./cmd/apic

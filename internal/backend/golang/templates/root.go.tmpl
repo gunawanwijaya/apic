@@ -5,16 +5,16 @@
 {{- end }}
 
 package {{ .Package }}
+{{- if .Imports }}
 
 import (
 {{- range .Imports }}
 	{{ printf "%q" . }}
 {{- end }}
 )
+{{- end }}
 
-{{ if .EnableTypes }}{{ template "types" . }}{{ end }}
+{{ template "types" . }}
 {{ if .EnableClient }}{{ template "client" . }}{{ end }}
-{{ if .EnableServer }}{{ template "server" . }}{{ end }}
-{{ if .EnableWebhook }}{{ template "webhook" . }}{{ end }}
-{{ if .EnableMock }}{{ template "mock" . }}{{ end }}
+{{ if or .EnableServer .EnableWebhook }}{{ template "server" . }}{{ end }}
 {{- end }}

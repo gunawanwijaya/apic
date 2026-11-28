@@ -1,113 +1,76 @@
 {{ define "client" -}}
-// HTTPDoer abstracts *http.Client so callers can supply their own timeouts, transports, or middleware.
-type HTTPDoer interface {
-	Do(req *http.Request) (*http.Response, error)
+var _ API = (*Client)(nil)
+
+{{- if .ServerSpec.Variables }}
+// ServerVarTransport substitutes OpenAPI server URL template variables (e.g. {token}) via http.RoundTripper.
+type ServerVarTransport struct {
+	Base http.RoundTripper
+	Vars map[string]string
 }
 
-// RequestEditorFn mutates an outbound *http.Request before dispatch (e.g. custom headers, tracing, auth).
-type RequestEditorFn func(ctx context.Context, req *http.Request) error
-
-// APIClient defines the typed client contract implemented by *Client and *MockClient.
-type APIClient interface {
-{{- range .Methods }}
-	{{ .GoName }}(ctx context.Context{{ if .HasParams }}, params {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error)
+func (t ServerVarTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	for k, v := range t.Vars {
+		r.URL.Path = strings.ReplaceAll(r.URL.Path, "{"+k+"}", v)
+	}
+	r.URL.RawPath = ""
+	base := t.Base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r)
+}
 {{- end }}
-}
 
-var _ APIClient = (*Client)(nil)
-
-type ClientOption func(*Client)
-
-func WithBaseURL(baseURL string) ClientOption {
-	return func(c *Client) { c.baseURL = strings.TrimRight(baseURL, "/") }
-}
-
-func WithHTTPClient(doer HTTPDoer) ClientOption {
-	return func(c *Client) {
-		if doer != nil {
-			c.httpClient = doer
-		}
-	}
-}
-
-func WithRequestEditor(fn RequestEditorFn) ClientOption {
-	return func(c *Client) {
-		if fn != nil {
-			c.editors = append(c.editors, fn)
-		}
-	}
-}
-
-// Client is a zero-opinion, concurrency-safe HTTP client backed by HTTPDoer (http.DefaultClient by default).
+// Client embeds *http.Client so callers compose standard http.RoundTripper stacks,
+// timeouts, and custom transports directly.
 type Client struct {
-{{- if .ServerSpec.HasPathToken }}
-	token      string
-{{- end }}
-	baseURL    string
-	httpClient HTTPDoer
-	editors    []RequestEditorFn
+	*http.Client
+	BaseURL string
 }
 
-func NewClient({{ if .ServerSpec.HasPathToken }}token string, {{ end }}opts ...ClientOption) *Client {
-	c := &Client{
-{{- if .ServerSpec.HasPathToken }}
-		token:      token,
-{{- end }}
-		baseURL:    {{ printf "%q" .ServerSpec.DefaultBaseURL }},
-		httpClient: http.DefaultClient,
+func NewClient(hc *http.Client) *Client {
+	if hc == nil {
+		hc = http.DefaultClient
 	}
-	for _, opt := range opts {
-		opt(c)
+	return &Client{
+		Client:  hc,
+		BaseURL: {{ printf "%q" .ServerSpec.DefaultBaseURL }},
 	}
-	return c
 }
 
-type _apicUploadPart struct {
-	fieldName string
-	filename  string
-	reader    io.Reader
-}
-
-// NewRequest builds a raw *http.Request (JSON or multipart/form-data) for the given API path and params.
-func (c *Client) NewRequest(ctx context.Context, path string, params any) (*http.Request, error) {
-{{- if .ServerSpec.HasPathToken }}
-	endpoint := c.baseURL + {{ printf "%q" .ServerSpec.PathPrefix }} + c.token + {{ printf "%q" .ServerSpec.PathSuffix }} + path
-{{- else }}
-	endpoint := c.baseURL + path
-{{- end }}
-	body, contentType, err := _apic.encodeClientPayload(params)
+func (_apicRuntime) newRequest(ctx context.Context, c *Client, path string, payload any) (*http.Request, error) {
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		base = {{ printf "%q" .ServerSpec.DefaultBaseURL }}
+	}
+	body, contentType, err := _apic.encodeClientPayload(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", path, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, body)
 	if err != nil {
 		return nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	for _, ed := range c.editors {
-		if err := ed(ctx, req); err != nil {
-			return nil, err
-		}
-	}
 	return req, nil
 }
 
-// DecodeResponse reads and unwraps an *http.Response into dst.
-func (c *Client) DecodeResponse(resp *http.Response, dst any) error {
+func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return err
+		return nil, err
 	}
 {{- if .Envelope }}
 	var env _apicEnvelope
 	if err := json.Unmarshal(rawResp, &env); err != nil {
-		return fmt.Errorf("decode envelope (HTTP %d): %w", resp.StatusCode, err)
+		return nil, fmt.Errorf("decode envelope (HTTP %d): %w", resp.StatusCode, err)
 	}
 	if !env.OK {
-		apiErr := &APIError{
+		return nil, &APIError{
 {{- if .Envelope.ErrorCodeField }}
 			ErrorCode:   env.ErrorCode,
 {{- else }}
@@ -120,47 +83,44 @@ func (c *Client) DecodeResponse(resp *http.Response, dst any) error {
 			Parameters:  env.Parameters,
 {{- end }}
 		}
-		return apiErr
 	}
-	if dst != nil && len(env.Result) > 0 {
-		return json.Unmarshal(env.Result, dst)
-	}
-	return nil
+	return env.Result, nil
 {{- else }}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &APIError{ErrorCode: resp.StatusCode, Description: strings.TrimSpace(string(rawResp))}
+		return nil, &APIError{ErrorCode: resp.StatusCode, Description: strings.TrimSpace(string(rawResp))}
 	}
-	if dst != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-		return json.Unmarshal(rawResp, dst)
-	}
-	return nil
+	return rawResp, nil
 {{- end }}
 }
 
-func (c *Client) doRequest(ctx context.Context, path string, params any, dst any) error {
-	req, err := c.NewRequest(ctx, path, params)
+func (_apicRuntime) call(ctx context.Context, c *Client, path string, req, dst any) error {
+	httpReq, err := _apic.newRequest(ctx, c, path, req)
 	if err != nil {
 		return err
 	}
-	resp, err := c.httpClient.Do(req)
+	hc := c.Client
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(httpReq)
 	if err != nil {
 		return err
 	}
-	return c.DecodeResponse(resp, dst)
-}
-
-func _apicCallPtr[T any](ctx context.Context, c *Client, path string, params any) (*T, error) {
-	var out T
-	if err := c.doRequest(ctx, path, params, &out); err != nil {
-		return nil, err
+	raw, err := _apic.decodeResponse(resp)
+	if err != nil {
+		return err
 	}
-	return &out, nil
+	if len(bytes.TrimSpace(raw)) > 0 {
+		return json.Unmarshal(raw, dst)
+	}
+	return nil
 }
 
-func _apicCallVal[T any](ctx context.Context, c *Client, path string, params any) (T, error) {
-	var out T
-	err := c.doRequest(ctx, path, params, &out)
-	return out, err
+{{- if .HasFileType }}
+type _apicUploadPart struct {
+	fieldName string
+	filename  string
+	reader    io.Reader
 }
 
 func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
@@ -199,23 +159,17 @@ func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
 			continue
 		}
 
-		if f, ok := _apic.asInputFile(fv); ok {
-			if f.isUpload() {
-				name := f.Filename
-				if name == "" {
-					name = tag
-				}
-				fw, err := mw.CreateFormFile(tag, name)
-				if err != nil {
-					return nil, "", err
-				}
-				if _, err := io.Copy(fw, f.openReader()); err != nil {
-					return nil, "", err
-				}
-			} else if f.Value != "" {
-				if err := mw.WriteField(tag, f.Value); err != nil {
-					return nil, "", err
-				}
+		if f, ok := _apic.asUploadFile(fv); ok {
+			name := f.Filename
+			if name == "" {
+				name = tag
+			}
+			fw, err := mw.CreateFormFile(tag, name)
+			if err != nil {
+				return nil, "", err
+			}
+			if _, err := io.Copy(fw, f.Reader); err != nil {
+				return nil, "", err
 			}
 			continue
 		}
@@ -249,8 +203,8 @@ func (_apicRuntime) containsUploadFile(v reflect.Value) bool {
 	if !v.IsValid() {
 		return false
 	}
-	if f, ok := _apic.asInputFile(v); ok {
-		return f.isUpload()
+	if _, ok := _apic.asUploadFile(v); ok {
+		return true
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
@@ -259,6 +213,9 @@ func (_apicRuntime) containsUploadFile(v reflect.Value) bool {
 		}
 		return _apic.containsUploadFile(v.Elem())
 	case reflect.Struct:
+		if v.Type() == reflect.TypeOf(InputFile{}) {
+			return false
+		}
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).IsExported() && _apic.containsUploadFile(v.Field(i)) {
 				return true
@@ -278,19 +235,20 @@ func (_apicRuntime) rewriteNestedUploads(v reflect.Value, seq *int, parts *[]_ap
 	if !v.IsValid() || !_apic.containsUploadFile(v) {
 		return v
 	}
-	if f, ok := _apic.asInputFile(v); ok && f.isUpload() {
-		attachID := fmt.Sprintf("file_%d", *seq)
-		*seq++
-		fname := f.Filename
-		if fname == "" {
-			fname = attachID
-		}
-		*parts = append(*parts, _apicUploadPart{fieldName: attachID, filename: fname, reader: f.openReader()})
-		rep := InputFile{Value: "attach://" + attachID}
-		if v.Kind() == reflect.Pointer {
+	if v.Kind() == reflect.Pointer && v.Type().Elem() == reflect.TypeOf(InputFile{}) {
+		f := v.Elem().Interface().(InputFile)
+		if f.Reader != nil {
+			rep := _apic.hoistFile(f, seq, parts)
 			return reflect.ValueOf(&rep)
 		}
-		return reflect.ValueOf(rep)
+		return v
+	}
+	if v.Type() == reflect.TypeOf(InputFile{}) {
+		f := v.Interface().(InputFile)
+		if f.Reader != nil {
+			return reflect.ValueOf(_apic.hoistFile(f, seq, parts))
+		}
+		return v
 	}
 	switch v.Kind() {
 	case reflect.Pointer:
@@ -321,12 +279,23 @@ func (_apicRuntime) rewriteNestedUploads(v reflect.Value, seq *int, parts *[]_ap
 	return v
 }
 
+func (_apicRuntime) hoistFile(f InputFile, seq *int, parts *[]_apicUploadPart) InputFile {
+	attachID := fmt.Sprintf("file_%d", *seq)
+	*seq++
+	fname := f.Filename
+	if fname == "" {
+		fname = attachID
+	}
+	*parts = append(*parts, _apicUploadPart{fieldName: attachID, filename: fname, reader: f.Reader})
+	return InputFile{Filename: "attach://" + attachID}
+}
+
 func (_apicRuntime) formatMultipartField(v reflect.Value) (string, error) {
 	for v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
-	if ios, ok := v.Interface().(IntOrString); ok {
-		return ios.formString(), nil
+	if unwrapped, ok := _apic.unwrapOneOfBranch(v); ok {
+		return _apic.formatMultipartField(unwrapped)
 	}
 	switch v.Kind() {
 	case reflect.String:
@@ -343,7 +312,24 @@ func (_apicRuntime) formatMultipartField(v reflect.Value) (string, error) {
 	}
 }
 
-func (_apicRuntime) asInputFile(v reflect.Value) (InputFile, bool) {
+func (_apicRuntime) unwrapOneOfBranch(v reflect.Value) (reflect.Value, bool) {
+	if v.Kind() != reflect.Struct || v.NumField() == 0 {
+		return reflect.Value{}, false
+	}
+	var active reflect.Value
+	for i := 0; i < v.NumField(); i++ {
+		sf := v.Type().Field(i)
+		if !sf.IsExported() || sf.Type.Kind() != reflect.Pointer || sf.Tag.Get("json") != "" {
+			return reflect.Value{}, false
+		}
+		if fv := v.Field(i); !fv.IsNil() && !active.IsValid() {
+			active = fv.Elem()
+		}
+	}
+	return active, active.IsValid()
+}
+
+func (_apicRuntime) asUploadFile(v reflect.Value) (InputFile, bool) {
 	if !v.IsValid() {
 		return InputFile{}, false
 	}
@@ -353,11 +339,14 @@ func (_apicRuntime) asInputFile(v reflect.Value) (InputFile, bool) {
 		}
 		v = v.Elem()
 	}
+	if unwrapped, ok := _apic.unwrapOneOfBranch(v); ok {
+		return _apic.asUploadFile(unwrapped)
+	}
 	if !v.CanInterface() {
 		return InputFile{}, false
 	}
 	f, ok := v.Interface().(InputFile)
-	return f, ok
+	return f, ok && f.Reader != nil
 }
 
 func (_apicRuntime) parseJSONTag(tag string) (string, bool) {
@@ -381,16 +370,32 @@ func (_apicRuntime) isZeroField(v reflect.Value) bool {
 		return v.IsZero()
 	}
 }
+{{- else }}
+func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
+	if params == nil {
+		return nil, "", nil
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, "", err
+	}
+	return bytes.NewReader(raw), "application/json", nil
+}
+{{- end }}
 
 {{ range .Methods -}}
 {{- if .Doc }}
 // {{ .GoName }}: {{ .Doc }}
 {{- end }}
-func (c *Client) {{ .GoName }}(ctx context.Context{{ if .HasParams }}, params {{ .ParamsType }}{{ end }}) ({{ .ReturnType }}, error) {
-{{- if .ReturnIsPtr }}
-	return _apicCallPtr[{{ .ReturnElem }}](ctx, c, {{ printf "%q" .Path }}, {{ if .HasParams }}params{{ else }}nil{{ end }})
+func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error) {
+{{- if .ResponseEmbedded }}
+	var out {{ .ResponseType }}
+	err := _apic.call(ctx, c, {{ printf "%q" .Path }}, req, &out)
+	return out, err
 {{- else }}
-	return _apicCallVal[{{ .ReturnType }}](ctx, c, {{ printf "%q" .Path }}, {{ if .HasParams }}params{{ else }}nil{{ end }})
+	var res {{ .ResponseGoType }}
+	err := _apic.call(ctx, c, {{ printf "%q" .Path }}, req, &res)
+	return {{ .ResponseType }}{Result: res}, err
 {{- end }}
 }
 

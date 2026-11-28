@@ -67,11 +67,11 @@ func Filter(doc *Document, methods []string, keepWebhooks bool) (*Document, erro
 		}
 	}
 
-	for name, s := range doc.Components.Schemas {
-		if s.XKind == "file" {
-			markName(name)
-		}
-	}
+	// for name, s := range doc.Components.Schemas {
+	// 	if s.XKind == "file" {
+	// 		markName(name)
+	// 	}
+	// }
 	if doc.XEnvelope != nil && doc.XEnvelope.ParametersSchema != "" {
 		markName(doc.XEnvelope.ParametersSchema)
 	}

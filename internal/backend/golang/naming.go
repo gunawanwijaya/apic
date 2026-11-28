@@ -104,6 +104,8 @@ func refName(ref string) string {
 
 func jsonPrefixCondition(kind string) string {
 	switch kind {
+	case "file":
+		return ""
 	case "object":
 		return "trimmed[0] == '{'"
 	case "array":

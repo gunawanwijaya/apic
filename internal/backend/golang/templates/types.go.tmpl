@@ -19,93 +19,23 @@ type _apicEnvelope struct {
 }
 {{- end }}
 
-type _apicOverlapSpec struct {
-	alloc func() any
-	known []string
-	req   []string
-}
-
-func (_apicRuntime) readJSON(r io.Reader, dst any) (int64, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, 10<<20))
-	if err != nil {
-		return int64(len(raw)), err
-	}
-	return int64(len(raw)), json.Unmarshal(raw, dst)
-}
-
-// IntOrString represents fields accepting either a 64-bit integer or a string identifier.
-type IntOrString struct {
-	Int64  int64
-	Str    string
-	IsText bool
-}
-
-func Int64ID(v int64) IntOrString   { return IntOrString{Int64: v} }
-func StringID(v string) IntOrString { return IntOrString{Str: v, IsText: true} }
-
-func (v IntOrString) MarshalJSON() ([]byte, error) {
-	if v.IsText {
-		return json.Marshal(v.Str)
-	}
-	return strconv.AppendInt(nil, v.Int64, 10), nil
-}
-
-func (v *IntOrString) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	if trimmed[0] == '"' {
-		if err := json.Unmarshal(trimmed, &v.Str); err != nil {
-			return err
-		}
-		v.IsText = true
-		return nil
-	}
-	v.IsText = false
-	return json.Unmarshal(trimmed, &v.Int64)
-}
-
-func (v IntOrString) formString() string {
-	if v.IsText {
-		return v.Str
-	}
-	return strconv.FormatInt(v.Int64, 10)
-}
-
-// InputFile represents a file sent by ID/URL or uploaded via multipart/form-data.
+{{- if .HasFileType }}
+// InputFile represents a binary file payload for multipart/form-data uploads.
 type InputFile struct {
-	Value    string
 	Filename string
-	Data     []byte
-	Reader   io.Reader
+	io.Reader
 }
 
-func FileFromID(fileID string) InputFile                  { return InputFile{Value: fileID} }
-func FileFromURL(rawURL string) InputFile                 { return InputFile{Value: rawURL} }
-func FileFromBytes(filename string, data []byte) InputFile { return InputFile{Filename: filename, Data: data} }
-func FileFromReader(filename string, r io.Reader) InputFile {
-	return InputFile{Filename: filename, Reader: r}
-}
-
-func (f InputFile) isUpload() bool { return len(f.Data) > 0 || f.Reader != nil }
-
-func (f InputFile) openReader() io.Reader {
-	if f.Reader != nil {
-		return f.Reader
-	}
-	return bytes.NewReader(f.Data)
-}
-
-func (f InputFile) MarshalJSON() ([]byte, error) { return json.Marshal(f.Value) }
+func (f InputFile) MarshalJSON() ([]byte, error) { return json.Marshal(f.Filename) }
 
 func (f *InputFile) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return json.Unmarshal(trimmed, &f.Value)
+	return json.Unmarshal(trimmed, &f.Filename)
 }
+{{- end }}
 
 // APIError represents an error returned by the remote API.
 type APIError struct {
@@ -124,6 +54,7 @@ func (e *APIError) Error() string {
 {{- end }}
 }
 
+{{- if .HasRefUnion }}
 func (_apicRuntime) isNilVariant(v any) bool {
 	if v == nil {
 		return true
@@ -155,7 +86,9 @@ func (_apicRuntime) marshalVariant(v any, discProp, discConst string) ([]byte, e
 	}
 	return raw, nil
 }
+{{- end }}
 
+{{- if .HasDiscUnion }}
 func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *json.RawMessage, valDst any, alloc func(string) any) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -186,6 +119,14 @@ func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *jso
 	}
 	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
 	return nil
+}
+{{- end }}
+
+{{- if .HasOverlap }}
+type _apicOverlapSpec struct {
+	alloc func() any
+	known []string
+	req   []string
 }
 
 func (_apicRuntime) unmarshalOverlap(data []byte, rawDst *json.RawMessage, valDst any, specs []_apicOverlapSpec) error {
@@ -232,6 +173,7 @@ func (_apicRuntime) countJSONKeyOverlap(rawObj map[string]json.RawMessage, known
 	}
 	return score
 }
+{{- end }}
 
 {{ range .Schemas -}}
 {{- if .Struct -}}
@@ -321,15 +263,6 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{ end -}}
 {{ end -}}
 
-{{ range .ParamStructs -}}
-type {{ .Name }} struct {
-{{- range .Fields }}
-	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
-{{- end }}
-}
-
-{{ end -}}
-
 {{ range .InlineUnions -}}
 {{- $iu := . -}}
 {{- if $iu.AllRefs -}}
@@ -395,6 +328,7 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 {{- range $iu.Branches }}
+{{- if .PrefixCond }}
 	if {{ .PrefixCond }} {
 		var v {{ .GoType }}
 		if err := json.Unmarshal(trimmed, &v); err == nil {
@@ -403,9 +337,35 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 		}
 	}
 {{- end }}
+{{- end }}
 	return fmt.Errorf("cannot unmarshal %s into {{ $iu.Name }}", string(trimmed))
 }
 
 {{ end -}}
 {{ end -}}
+
+{{ range .Methods -}}
+type {{ .RequestType }} struct {
+{{- range .RequestFields }}
+	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
+{{- end }}
+}
+
+{{- if .ResponseEmbedded }}
+type {{ .ResponseType }} struct {
+	{{ .ResponseGoType }}
+}
+{{- else }}
+type {{ .ResponseType }} struct {
+	Result {{ .ResponseGoType }}
+}
+{{- end }}
+
+{{ end -}}
+// API defines the symmetric contract implemented by *Client, server implementations, and mocks.
+type API interface {
+{{- range .Methods }}
+	{{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)
+{{- end }}
+}
 {{- end }}

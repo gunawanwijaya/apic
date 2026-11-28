@@ -11,10 +11,8 @@ import (
 type serverSpecView struct {
 	DefaultBaseURL string
 	HasPathToken   bool
-	TokenVarName   string
-	PathPrefix     string // e.g. "/bot"
-	SegmentPrefix  string // e.g. "bot"
-	PathSuffix     string
+	SegmentPrefix  string
+	Variables      []string
 }
 
 type envelopeView struct {
@@ -28,10 +26,11 @@ type envelopeView struct {
 }
 
 type webhookView struct {
-	HandlerName    string
-	PayloadType    string
-	SecretHeader   string
-	EmitReaderFrom bool
+	GoName       string
+	OperationID  string
+	Path         string
+	PayloadType  string
+	SecretHeader string
 }
 
 type schemaView struct {
@@ -106,15 +105,15 @@ type inlineBranchView struct {
 }
 
 type methodView struct {
-	Path        string
-	OperationID string
-	GoName      string
-	Doc         string
-	HasParams   bool
-	ParamsType  string
-	ReturnType  string
-	ReturnIsPtr bool
-	ReturnElem  string
+	Path             string
+	OperationID      string
+	GoName           string
+	Doc              string
+	RequestType      string
+	RequestFields    []fieldView
+	ResponseType     string
+	ResponseGoType   string
+	ResponseEmbedded bool
 }
 
 type emitter struct {
@@ -124,6 +123,7 @@ type emitter struct {
 	inlineOrder  []*inlineUnionView
 	usedNames    map[string]bool
 	reqValueRefs map[string]map[string]bool
+	usesRawJSON  bool
 }
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {
@@ -148,35 +148,24 @@ func parseServerSpec(servers []openapi.Server) serverSpecView {
 		return serverSpecView{DefaultBaseURL: "http://localhost:8080"}
 	}
 	rawURL := strings.TrimRight(servers[0].URL, "/")
+	sv := serverSpecView{DefaultBaseURL: rawURL}
+
 	openIdx := strings.IndexByte(rawURL, '{')
 	closeIdx := strings.IndexByte(rawURL, '}')
-	if openIdx < 0 || closeIdx <= openIdx {
-		return serverSpecView{DefaultBaseURL: rawURL}
-	}
-
-	varName := rawURL[openIdx+1 : closeIdx]
-	schemeEnd := strings.Index(rawURL, "://")
-	pathSlash := -1
-	if schemeEnd >= 0 {
-		if rel := strings.IndexByte(rawURL[schemeEnd+3:], '/'); rel >= 0 {
-			pathSlash = schemeEnd + 3 + rel
+	if openIdx >= 0 && closeIdx > openIdx {
+		sv.Variables = append(sv.Variables, rawURL[openIdx+1:closeIdx])
+		schemeEnd := strings.Index(rawURL, "://")
+		if schemeEnd >= 0 {
+			if rel := strings.IndexByte(rawURL[schemeEnd+3:], '/'); rel >= 0 {
+				pathSlash := schemeEnd + 3 + rel
+				if pathSlash <= openIdx {
+					sv.HasPathToken = true
+					sv.SegmentPrefix = strings.TrimPrefix(rawURL[pathSlash:openIdx], "/")
+				}
+			}
 		}
 	}
-	if pathSlash < 0 || pathSlash > openIdx {
-		return serverSpecView{DefaultBaseURL: rawURL}
-	}
-
-	origin := rawURL[:pathSlash]
-	pathPrefix := rawURL[pathSlash:openIdx]
-	pathSuffix := rawURL[closeIdx+1:]
-	return serverSpecView{
-		DefaultBaseURL: origin,
-		HasPathToken:   true,
-		TokenVarName:   varName,
-		PathPrefix:     pathPrefix,
-		SegmentPrefix:  strings.TrimPrefix(pathPrefix, "/"),
-		PathSuffix:     pathSuffix,
-	}
+	return sv
 }
 
 func buildEnvelopeView(doc *openapi.Document) *envelopeView {
@@ -201,15 +190,18 @@ func buildEnvelopeView(doc *openapi.Document) *envelopeView {
 	return ev
 }
 
-func (e *emitter) buildWebhooks() []webhookView {
+func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	if len(e.doc.Webhooks) == 0 {
 		return nil
 	}
-	keys := sortedKeys(e.doc.Webhooks)
-	seenPayloads := make(map[string]bool)
-	var out []webhookView
 
-	for _, key := range keys {
+	usedServerMethods := map[string]int{"ServeHTTP": 1}
+	for _, m := range methods {
+		usedServerMethods[m.GoName] = 1
+	}
+
+	var validKeys []string
+	for _, key := range sortedKeys(e.doc.Webhooks) {
 		item := e.doc.Webhooks[key]
 		if item == nil || item.Post == nil || item.Post.RequestBody == nil {
 			continue
@@ -222,6 +214,13 @@ func (e *emitter) buildWebhooks() []webhookView {
 		if e.doc.Components == nil || e.doc.Components.Schemas[payloadType] == nil {
 			continue
 		}
+		validKeys = append(validKeys, key)
+	}
+
+	out := make([]webhookView, 0, len(validKeys))
+	for _, key := range validKeys {
+		item := e.doc.Webhooks[key]
+		payloadType := refName(item.Post.RequestBody.Content["application/json"].Schema.Ref)
 
 		secretHeader := ""
 		for _, p := range item.Post.Parameters {
@@ -231,18 +230,28 @@ func (e *emitter) buildWebhooks() []webhookView {
 			}
 		}
 
-		handlerName := "NewWebhookHandler"
-		if len(keys) > 1 {
-			handlerName = "New" + toExportedIdent(key) + "WebhookHandler"
+		baseName := "Webhook"
+		whPath := "/webhook"
+		if len(validKeys) > 1 {
+			baseName = "Webhook" + toExportedIdent(key)
+			whPath = "/webhook/" + strings.TrimLeft(key, "/")
 		}
-		emitRF := !seenPayloads[payloadType]
-		seenPayloads[payloadType] = true
+		goName := uniqueFieldName(baseName, usedServerMethods)
+
+		opID := item.Post.OperationID
+		if opID == "" {
+			opID = "webhook"
+			if len(validKeys) > 1 {
+				opID = key
+			}
+		}
 
 		out = append(out, webhookView{
-			HandlerName:    handlerName,
-			PayloadType:    payloadType,
-			SecretHeader:   secretHeader,
-			EmitReaderFrom: emitRF,
+			GoName:       goName,
+			OperationID:  opID,
+			Path:         whPath,
+			PayloadType:  payloadType,
+			SecretHeader: secretHeader,
 		})
 	}
 	return out
@@ -397,38 +406,55 @@ func (e *emitter) buildOverlapCases(variants []string) []overlapCase {
 	return cases
 }
 
-func (e *emitter) buildMethods() ([]structView, []methodView) {
-	var paramStructs []structView
+func (e *emitter) buildMethods() []methodView {
 	var methods []methodView
-
 	for _, path := range sortedKeys(e.doc.Paths) {
 		op := e.doc.Paths[path].Post
 		if op == nil {
 			continue
 		}
 		goName := toExportedMethod(op.OperationID)
-		hasParams, paramsName := e.methodParamsInfo(op)
-		if hasParams {
-			ps := e.buildStructView(paramsName, op.RequestBody.Content["application/json"].Schema, false)
-			ps.Doc = ""
-			paramStructs = append(paramStructs, ps)
+		reqName := goName + "Request"
+		respName := goName + "Response"
+
+		var reqFields []fieldView
+		if op.RequestBody != nil && op.RequestBody.Content["application/json"] != nil {
+			if s := op.RequestBody.Content["application/json"].Schema; s != nil && len(s.Properties) > 0 {
+				reqFields = e.buildStructView(reqName, s, false).Fields
+			}
 		}
 
 		retSchema := e.responseSchema(op)
-		retGo, retIsPtr := e.returnGoType(op.OperationID, retSchema)
+		respGoType, embedded := e.responseGoType(retSchema)
 		methods = append(methods, methodView{
-			Path:        path,
-			OperationID: op.OperationID,
-			GoName:      goName,
-			Doc:         cleanDoc(op.Summary),
-			HasParams:   hasParams,
-			ParamsType:  paramsName,
-			ReturnType:  retGo,
-			ReturnIsPtr: retIsPtr,
-			ReturnElem:  strings.TrimPrefix(retGo, "*"),
+			Path:             path,
+			OperationID:      op.OperationID,
+			GoName:           goName,
+			Doc:              cleanDoc(op.Summary),
+			RequestType:      reqName,
+			RequestFields:    reqFields,
+			ResponseType:     respName,
+			ResponseGoType:   respGoType,
+			ResponseEmbedded: embedded,
 		})
 	}
-	return paramStructs, methods
+	return methods
+}
+
+func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
+	if s == nil {
+		return "bool", false
+	}
+	if s.Type == "array" {
+		return "[]" + e.valueGoType("", s.Items), false
+	}
+	base := e.valueGoType("", s)
+	switch base {
+	case "bool", "int64", "float64", "string", "json.RawMessage":
+		return base, false
+	default:
+		return base, true
+	}
 }
 
 func (e *emitter) responseSchema(op *openapi.Operation) *openapi.Schema {
@@ -519,6 +545,7 @@ func (e *emitter) fieldGoType(parentStruct, propName string, s *openapi.Schema, 
 
 func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 	if s == nil {
+		e.usesRawJSON = true
 		return "json.RawMessage"
 	}
 	if s.Ref != "" {
@@ -548,23 +575,8 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 	case "array":
 		return "[]" + e.valueGoType(propHint, s.Items)
 	default:
+		e.usesRawJSON = true
 		return "json.RawMessage"
-	}
-}
-
-func (e *emitter) returnGoType(opID string, s *openapi.Schema) (string, bool) {
-	if s == nil {
-		return "bool", false
-	}
-	if s.Type == "array" {
-		return "[]" + e.valueGoType("", s.Items), false
-	}
-	base := e.valueGoType("", s)
-	switch base {
-	case "bool", "int64", "float64", "string", "IntOrString", "InputFile":
-		return base, false
-	default:
-		return "*" + base, true
 	}
 }
 
@@ -581,16 +593,6 @@ func (e *emitter) isFileSchemaRef(s *openapi.Schema) bool {
 
 func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string {
 	branches := s.OneOf
-	if len(branches) == 2 {
-		t0, t1 := e.branchSignature(branches[0]), e.branchSignature(branches[1])
-		if (t0 == "prim:integer" && t1 == "prim:string") || (t0 == "prim:string" && t1 == "prim:integer") {
-			return "IntOrString"
-		}
-		if (e.isFileSchemaRef(branches[0]) && t1 == "prim:string") || (t0 == "prim:string" && e.isFileSchemaRef(branches[1])) {
-			return "InputFile"
-		}
-	}
-
 	sigs := make([]string, len(branches))
 	for i, b := range branches {
 		sigs[i] = e.branchSignature(b)
@@ -598,6 +600,9 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 	sortedSigs := append([]string(nil), sigs...)
 	sort.Strings(sortedSigs)
 	key := strings.Join(sortedSigs, "|")
+	if s.Discriminator != nil && s.Discriminator.PropertyName != "" {
+		key += "#disc:" + s.Discriminator.PropertyName
+	}
 	if existing, ok := e.inlineByKey[key]; ok {
 		return existing.Name
 	}
@@ -606,6 +611,7 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 	var variants []string
 	var uBranches []inlineBranchView
 	var nameParts []string
+	seenBranchFields := make(map[string]int)
 
 	for _, b := range branches {
 		goT := e.valueGoType("", b)
@@ -616,10 +622,16 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 			variants = append(variants, goT)
 		}
 		kind := b.Type
-		if b.Ref != "" {
+		if e.isFileSchemaRef(b) {
+			kind = "file"
+		} else if b.Ref != "" {
 			kind = "object"
 		}
-		fName := toExportedIdent(strings.TrimPrefix(goT, "[]"))
+		rawName := goT
+		if strings.HasPrefix(rawName, "[]") {
+			rawName = strings.TrimPrefix(rawName, "[]") + "_slice"
+		}
+		fName := uniqueFieldName(toExportedIdent(rawName), seenBranchFields)
 		uBranches = append(uBranches, inlineBranchView{
 			FieldName:  fName,
 			GoType:     goT,
@@ -685,6 +697,9 @@ func (e *emitter) pickInlineUnionName(propHint string, allRefs bool, parts []str
 }
 
 func (e *emitter) branchSignature(s *openapi.Schema) string {
+	if e.isFileSchemaRef(s) {
+		return "file:InputFile"
+	}
 	if s.Ref != "" {
 		return "ref:" + refName(s.Ref)
 	}
@@ -692,15 +707,4 @@ func (e *emitter) branchSignature(s *openapi.Schema) string {
 		return "arr:" + e.branchSignature(s.Items)
 	}
 	return "prim:" + s.Type
-}
-
-func (e *emitter) methodParamsInfo(op *openapi.Operation) (bool, string) {
-	if op.RequestBody == nil || op.RequestBody.Content["application/json"] == nil {
-		return false, ""
-	}
-	s := op.RequestBody.Content["application/json"].Schema
-	if s == nil || len(s.Properties) == 0 {
-		return false, ""
-	}
-	return true, toExportedMethod(op.OperationID) + "Params"
 }

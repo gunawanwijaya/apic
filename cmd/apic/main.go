@@ -82,7 +82,7 @@ func runGen(args []string) error {
 	in := fs.String("in", "openapi.json", "Input OpenAPI 3.1.0 JSON path")
 	out := fs.String("out", "apic_gen.go", "Output Go file path")
 	pkg := fs.String("pkg", "tgbot", "Target Go package name")
-	components := fs.String("components", "types,client,server,webhook,mock", "Comma-separated: types,client,server,webhook,mock")
+	components := fs.String("components", "", "comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -132,5 +132,26 @@ func runGen(args []string) error {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Usage:
   apic spec -format telegram/bot -in <url-or-dir> -out openapi.json
-  apic gen  -in openapi.json -out tgbot_gen.go -pkg tgbot -components types,client,server,webhook,mock`)
+  apic gen  -in openapi.json -out tgbot_gen.go -pkg tgbot -components types,client,server,webhook`)
+}
+
+func parseComponents(raw string) (map[string]bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if trimmed == "none" {
+		return map[string]bool{"none": true}, nil
+	}
+	out := make(map[string]bool)
+	for _, part := range strings.Split(trimmed, ",") {
+		switch p := strings.TrimSpace(part); p {
+		case "":
+		case "client", "server", "webhook":
+			out[p] = true
+		default:
+			return nil, fmt.Errorf("unknown component %q (valid: client, server, webhook, none)", p)
+		}
+	}
+	return out, nil
 }

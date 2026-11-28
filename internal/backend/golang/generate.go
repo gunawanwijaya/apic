@@ -17,28 +17,30 @@ var sdkTemplates = template.Must(template.New("root").ParseFS(templateFS, "templ
 
 type Options struct {
 	Package    string
-	Components map[string]bool // "types", "client", "webhook", "server", "mock"
+	Components map[string]bool // optional layers: "client", "server", "webhook" (nil = all; empty = contract-only)
 	Methods    []string        // optional operationId allowlist (tree-shakes unreachable schemas)
 }
 
 type templateData struct {
-	Title         string
-	Version       string
-	SourceSHA     string
-	Package       string
-	Imports       []string
-	ServerSpec    serverSpecView
-	Envelope      *envelopeView
-	EnableTypes   bool
-	EnableClient  bool
-	EnableServer  bool
-	EnableWebhook bool
-	EnableMock    bool
-	Schemas       []schemaView
-	ParamStructs  []structView
-	Methods       []methodView
-	InlineUnions  []inlineUnionView
-	Webhooks      []webhookView
+	Title            string
+	Version          string
+	SourceSHA        string
+	Package          string
+	Imports          []string
+	ServerSpec       serverSpecView
+	Envelope         *envelopeView
+	HasFileType      bool
+	HasRefUnion      bool
+	HasDiscUnion     bool
+	HasOverlap       bool
+	HasWebhookSecret bool
+	EnableClient     bool
+	EnableServer     bool
+	EnableWebhook    bool
+	Schemas          []schemaView
+	InlineUnions     []inlineUnionView
+	Methods          []methodView
+	Webhooks         []webhookView
 }
 
 // Generate compiles any normalized OpenAPI 3.1.0 Document into a single gofmt-formatted Go source file.
@@ -47,7 +49,11 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		opts.Package = "sdk"
 	}
 	if len(opts.Components) == 0 {
-		opts.Components = map[string]bool{"types": true, "client": true, "webhook": true}
+		opts.Components = map[string]bool{
+			"client":  true,
+			"webhook": true,
+			"server":  true,
+		}
 	}
 
 	filteredDoc, err := openapi.Filter(doc, opts.Methods, opts.Components["webhook"])
@@ -56,39 +62,63 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	}
 
 	e := newEmitter(filteredDoc, opts)
-	webhooks := e.buildWebhooks()
-
-	enableTypes := opts.Components["types"]
-	enableClient := opts.Components["client"]
-	enableServer := opts.Components["server"]
-	enableWebhook := opts.Components["webhook"] && len(webhooks) > 0
-	enableMock := opts.Components["mock"]
-
 	schemas := e.buildSchemas()
-	paramStructs, methods := e.buildMethods()
+	methods := e.buildMethods()
+	webhooks := e.buildWebhooks(methods)
 	inlineUnions := make([]inlineUnionView, 0, len(e.inlineOrder))
 	for _, iu := range e.inlineOrder {
 		inlineUnions = append(inlineUnions, *iu)
 	}
 
+	hasFileType := false
+	if filteredDoc.Components != nil {
+		for _, s := range filteredDoc.Components.Schemas {
+			if s.XKind == "file" {
+				hasFileType = true
+				break
+			}
+		}
+	}
+
+	hasRefUnion, hasPrimUnion, hasDisc, hasOverlap := inspectUnions(schemas, inlineUnions)
+
+	enableClient := opts.Components["client"]
+	enableServer := opts.Components["server"] && len(methods) > 0
+	enableWebhook := opts.Components["webhook"] && len(webhooks) > 0
+
+	hasWebhookSecret := false
+	if enableWebhook {
+		for _, wh := range webhooks {
+			if wh.SecretHeader != "" {
+				hasWebhookSecret = true
+				break
+			}
+		}
+	}
+
+	env := buildEnvelopeView(filteredDoc)
+	srvSpec := parseServerSpec(filteredDoc.Servers)
+
 	data := templateData{
-		Title:         filteredDoc.Info.Title,
-		Version:       filteredDoc.Info.Version,
-		SourceSHA:     filteredDoc.XSourceSHA,
-		Package:       opts.Package,
-		Imports:       computeImports(enableTypes, enableClient, enableServer, enableWebhook, enableMock, webhooks),
-		ServerSpec:    parseServerSpec(filteredDoc.Servers),
-		Envelope:      buildEnvelopeView(filteredDoc),
-		EnableTypes:   enableTypes,
-		EnableClient:  enableClient,
-		EnableServer:  enableServer,
-		EnableWebhook: enableWebhook,
-		EnableMock:    enableMock,
-		Schemas:       schemas,
-		ParamStructs:  paramStructs,
-		Methods:       methods,
-		InlineUnions:  inlineUnions,
-		Webhooks:      webhooks,
+		Title:            filteredDoc.Info.Title,
+		Version:          filteredDoc.Info.Version,
+		SourceSHA:        filteredDoc.XSourceSHA,
+		Package:          opts.Package,
+		Imports:          computeImports(enableClient, enableServer, enableWebhook, len(methods) > 0, hasFileType, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil, srvSpec, hasWebhookSecret, e.usesRawJSON),
+		ServerSpec:       srvSpec,
+		Envelope:         env,
+		HasFileType:      hasFileType,
+		HasRefUnion:      hasRefUnion,
+		HasDiscUnion:     hasDisc,
+		HasOverlap:       hasOverlap,
+		HasWebhookSecret: hasWebhookSecret,
+		EnableClient:     enableClient,
+		EnableServer:     enableServer,
+		EnableWebhook:    enableWebhook,
+		Schemas:          schemas,
+		InlineUnions:     inlineUnions,
+		Methods:          methods,
+		Webhooks:         webhooks,
 	}
 
 	var raw bytes.Buffer
@@ -103,31 +133,100 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	return formatted, nil
 }
 
-func computeImports(enableTypes, enableClient, enableServer, enableWebhook, enableMock bool, webhooks []webhookView) []string {
-	imps := make(map[string]bool)
-	if enableTypes {
-		for _, pkg := range []string{"bytes", "encoding/json", "fmt", "io", "reflect", "strconv"} {
-			imps[pkg] = true
+func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, hasPrim, hasDisc, hasOverlap bool) {
+	for _, s := range schemas {
+		if s.Union == nil {
+			continue
+		}
+		hasRef = true
+		if s.Union.DiscriminatorProp != "" {
+			hasDisc = true
+		} else if s.Union.ConstRule == nil {
+			hasOverlap = true
 		}
 	}
-	if enableClient || enableServer {
-		for _, pkg := range []string{"bytes", "context", "encoding/json", "fmt", "io", "mime/multipart", "net/http", "reflect", "strconv", "strings"} {
-			imps[pkg] = true
+	for _, iu := range inlines {
+		if iu.AllRefs {
+			hasRef = true
+			if iu.DiscriminatorProp != "" {
+				hasDisc = true
+			} else {
+				hasOverlap = true
+			}
+		} else {
+			hasPrim = true
 		}
 	}
-	if enableWebhook {
-		for _, pkg := range []string{"context", "io", "net/http"} {
+	return hasRef, hasPrim, hasDisc, hasOverlap
+}
+
+func computeImports(
+	enableClient, enableServer, enableWebhook, hasMethods bool,
+	hasFileType, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
+	srvSpec serverSpecView,
+	hasWebhookSecret, usesRawJSON bool,
+) []string {
+	imps := map[string]bool{
+		"fmt": true,
+	}
+	if hasMethods || enableClient || enableWebhook || (enableServer && srvSpec.HasPathToken) {
+		imps["context"] = true
+	}
+	if hasEnvelope || usesRawJSON {
+		imps["encoding/json"] = true
+	}
+	if hasFileType {
+		imps["bytes"] = true
+		imps["encoding/json"] = true
+		imps["io"] = true
+	}
+	if hasPrimUnion {
+		imps["bytes"] = true
+		imps["encoding/json"] = true
+	}
+	if hasRefUnion || hasDisc || hasOverlap {
+		imps["bytes"] = true
+		imps["encoding/json"] = true
+		imps["reflect"] = true
+	}
+	if enableClient {
+		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http", "strings"} {
 			imps[pkg] = true
 		}
-		for _, wh := range webhooks {
-			if wh.SecretHeader != "" {
-				imps["crypto/subtle"] = true
+		if hasFileType {
+			for _, pkg := range []string{"mime/multipart", "reflect", "strconv"} {
+				imps[pkg] = true
 			}
 		}
 	}
-	if enableMock {
-		imps["context"] = true
-		imps["sync"] = true
+	if enableServer {
+		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http"} {
+			imps[pkg] = true
+		}
+		if srvSpec.HasPathToken {
+			imps["strings"] = true
+		}
+		if hasFileType {
+			for _, pkg := range []string{"mime/multipart", "reflect", "strconv", "strings"} {
+				imps[pkg] = true
+			}
+		}
+	}
+	if enableWebhook {
+		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http"} {
+			imps[pkg] = true
+		}
+		if hasWebhookSecret {
+			imps["crypto/subtle"] = true
+		}
+	}
+	if enableWebhook {
+		for _, pkg := range []string{"encoding/json", "io", "net/http"} {
+			imps[pkg] = true
+		}
+		if hasWebhookSecret {
+			imps["crypto/subtle"] = true
+		}
 	}
 	return sortedKeys(imps)
 }

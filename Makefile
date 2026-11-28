@@ -28,3 +28,7 @@ smoke-telegram:
 
 clean:
 	rm -rf bin coverage.out ./tmp/apic-smoke
+
+examples:
+	cd examples/rest-openapi && go generate . && go vet . && go test -race -v .
+	rm -f examples/rest-openapi/*_gen.go

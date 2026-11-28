@@ -1,4 +1,36 @@
 {{ define "webhook" -}}
+func (_apicRuntime) readJSON(r io.Reader, dst any) (int64, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, 10<<20))
+	if err != nil {
+		return int64(len(raw)), err
+	}
+	return int64(len(raw)), json.Unmarshal(raw, dst)
+}
+
+func (_apicRuntime) readWebhook(r *http.Request, headerName, secretToken string, dst io.ReaderFrom) error {
+	if r.Method != http.MethodPost {
+		return &APIError{ErrorCode: http.StatusMethodNotAllowed, Description: "method not allowed"}
+	}
+{{- if .HasWebhookSecret }}
+	if headerName != "" && secretToken != "" {
+		got := r.Header.Get(headerName)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) != 1 {
+			return &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
+		}
+	}
+{{- else }}
+	_, _ = headerName, secretToken
+{{- end }}
+	if r.Body == nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "empty webhook body"}
+	}
+	defer r.Body.Close()
+	if _, err := dst.ReadFrom(r.Body); err != nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "invalid webhook payload"}
+	}
+	return nil
+}
+
 {{ range .Webhooks -}}
 {{- if .EmitReaderFrom }}
 var _ io.ReaderFrom = (*{{ .PayloadType }})(nil)
@@ -10,25 +42,7 @@ func (x *{{ .PayloadType }}) ReadFrom(r io.Reader) (int64, error) {
 
 // ReadRequest validates an incoming webhook *http.Request{{ if .SecretHeader }} (including {{ .SecretHeader }}){{ end }} and decodes {{ .PayloadType }}.
 func (x *{{ .PayloadType }}) ReadRequest(r *http.Request{{ if .SecretHeader }}, secretToken string{{ end }}) error {
-	if r.Method != http.MethodPost {
-		return &APIError{ErrorCode: http.StatusMethodNotAllowed, Description: "method not allowed"}
-	}
-{{- if .SecretHeader }}
-	if secretToken != "" {
-		got := r.Header.Get({{ printf "%q" .SecretHeader }})
-		if subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) != 1 {
-			return &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
-		}
-	}
-{{- end }}
-	if r.Body == nil {
-		return &APIError{ErrorCode: http.StatusBadRequest, Description: "empty webhook body"}
-	}
-	defer r.Body.Close()
-	if _, err := x.ReadFrom(r.Body); err != nil {
-		return &APIError{ErrorCode: http.StatusBadRequest, Description: "invalid webhook payload"}
-	}
-	return nil
+	return _apic.readWebhook(r, {{ printf "%q" .SecretHeader }}, {{ if .SecretHeader }}secretToken{{ else }}""{{ end }}, x)
 }
 {{- end }}
 
@@ -36,7 +50,7 @@ func (x *{{ .PayloadType }}) ReadRequest(r *http.Request{{ if .SecretHeader }}, 
 func {{ .HandlerName }}({{ if .SecretHeader }}secretToken string, {{ end }}handle func(ctx context.Context, payload *{{ .PayloadType }}) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var evt {{ .PayloadType }}
-		if err := evt.ReadRequest(r{{ if .SecretHeader }}, secretToken{{ end }}); err != nil {
+		if err := _apic.readWebhook(r, {{ printf "%q" .SecretHeader }}, {{ if .SecretHeader }}secretToken{{ else }}""{{ end }}, &evt); err != nil {
 			if apiErr, ok := err.(*APIError); ok {
 				http.Error(w, apiErr.Description, apiErr.ErrorCode)
 				return
