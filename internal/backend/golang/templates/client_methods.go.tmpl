@@ -1,5 +1,7 @@
 {{ define "client_methods" -}}
 {{ range .Methods -}}
+{{- $hasPathOrQuery := or .PathParams .QueryParams .QueryString -}}
+{{- $hasHdrOrCookie := or .HeaderParams .CookieParams -}}
 {{- if .Doc }}
 // {{ .GoName }}: {{ .Doc }}
 {{- end }}
@@ -7,7 +9,7 @@
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error] {
 	return func(yield func({{ .ResponseType }}, error) bool) {
 {{ template "client_params" . }}
-		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ printf "%q" .StreamContentType }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ printf "%q" .StreamContentType }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
 		if err != nil {
 			var zero {{ .ResponseType }}
 			yield(zero, err)
@@ -39,17 +41,75 @@ func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ 
 	var out {{ .ResponseType }}
 {{ template "client_params" . }}
 {{- if .ResponseBinary }}
-	body, ct, err := _apic.callBinary(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+	body, ct{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}{{ end }}, err := _apic.callBinary(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
 	if err != nil {
 		return out, err
 	}
 	out.Body = body
 	out.ContentType = ct
-	return out, nil
 {{- else }}
-	err := _apic.call(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}, {{ if .ResponseEmpty }}nil{{ else if .ResponseEmbedded }}&out{{ else }}&out.Result{{ end }})
-	return out, err
+	{{ if $.HasRespHeaders }}{{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}, {{ end }}err := _apic.call(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}, {{ if .ResponseEmpty }}nil{{ else if .ResponseEmbedded }}&out{{ else }}&out.Result{{ end }})
+	if err != nil {
+		return out, err
+	}
 {{- end }}
+{{- range .ResponseHeaders }}
+{{- if .IsSlice }}
+	for _, raw := range respHdrs.Values({{ printf "%q" .WireName }}) {
+{{- if .ExplodeFalse }}
+		if raw == "" {
+			continue
+		}
+		for _, part := range strings.Split(raw, {{ printf "%q" .Delimiter }}) {
+{{- if eq .ScalarType "string" }}
+			out.{{ .GoName }} = append(out.{{ .GoName }}, {{ .WrapParsed "part" }})
+{{- else }}
+			rawV, err := {{ .ParseHelper }}(part)
+			if err != nil {
+				return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
+			}
+			out.{{ .GoName }} = append(out.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+		}
+{{- else if eq .ScalarType "string" }}
+		out.{{ .GoName }} = append(out.{{ .GoName }}, {{ .WrapParsed "raw" }})
+{{- else }}
+		rawV, err := {{ .ParseHelper }}(raw)
+		if err != nil {
+			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
+		}
+		out.{{ .GoName }} = append(out.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+	}
+{{- else if .Required }}
+	if len(respHdrs.Values({{ printf "%q" .WireName }})) > 0 {
+{{- if eq .ScalarType "string" }}
+		out.{{ .GoName }} = {{ .WrapParsed (printf "respHdrs.Get(%q)" .WireName) }}
+{{- else }}
+		rawV, err := {{ .ParseHelper }}(respHdrs.Get({{ printf "%q" .WireName }}))
+		if err != nil {
+			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
+		}
+		out.{{ .GoName }} = {{ .WrapParsed "rawV" }}
+{{- end }}
+	}
+{{- else }}
+	if len(respHdrs.Values({{ printf "%q" .WireName }})) > 0 {
+{{- if eq .ScalarType "string" }}
+		v := {{ .WrapParsed (printf "respHdrs.Get(%q)" .WireName) }}
+		out.{{ .GoName }} = &v
+{{- else }}
+		rawV, err := {{ .ParseHelper }}(respHdrs.Get({{ printf "%q" .WireName }}))
+		if err != nil {
+			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
+		}
+		v := {{ .WrapParsed "rawV" }}
+		out.{{ .GoName }} = &v
+{{- end }}
+	}
+{{- end }}
+{{- end }}
+	return out, nil
 }
 {{- end }}
 

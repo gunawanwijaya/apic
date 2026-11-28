@@ -34,6 +34,13 @@ type templateData struct {
 	HasServerInt     bool
 	HasServerFloat   bool
 	HasServerBool    bool
+	HasServerTime    bool
+	HasClientInt     bool
+	HasClientFloat   bool
+	HasClientBool    bool
+	HasClientTime    bool
+	HasRespHeaders   bool
+	HasFormBody      bool
 	HasFileType      bool
 	HasUpload        bool
 	HasRefUnion      bool
@@ -123,11 +130,19 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 
 	env := buildEnvelopeView(filteredDoc)
 	srvSpec := parseServerSpec(filteredDoc.Servers)
-	hasServerInt := e.hasIntParam || e.hasMultipartInt
-	hasServerFloat := e.hasFloatParam || e.hasMultipartFloat
-	hasServerBool := e.hasBoolParam || e.hasMultipartBool
-	needsClientStrconv := e.hasIntParam || e.hasFloatParam || e.hasBoolParam
-	needsServerStrconv := hasServerInt || hasServerFloat || hasServerBool
+	hasServerInt := e.hasIntParam || e.hasMultipartInt || e.hasFormInt
+	hasServerFloat := e.hasFloatParam || e.hasMultipartFloat || e.hasFormFloat
+	hasServerBool := e.hasBoolParam || e.hasMultipartBool || e.hasFormBool
+	hasServerTime := e.hasTimeParam || e.hasFormTime
+
+	hasClientInt := e.hasRespInt
+	hasClientFloat := e.hasRespFloat
+	hasClientBool := e.hasRespBool
+	hasClientTime := e.hasRespTime
+
+	needsClientStrconv := e.hasIntParam || e.hasFloatParam || e.hasBoolParam || e.hasFormInt || e.hasFormFloat || e.hasFormBool || e.hasRespInt || e.hasRespFloat || e.hasRespBool
+	needsServerStrconv := hasServerInt || hasServerFloat || hasServerBool || e.hasRespInt || e.hasRespFloat || e.hasRespBool
+	needsServerStrings := srvSpec.HasPathToken || (hasServerAuth && e.hasBearerAuth) || e.hasServerStrings || hasUpload
 
 	data := templateData{
 		Title:     filteredDoc.Info.Title,
@@ -137,16 +152,24 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
-			hasStream, e.hasBinaryResp, hasServerAuth && e.hasBearerAuth,
-			srvSpec, hasWebhookSecret, e.usesRawJSON, e.needsNetURL, needsClientStrconv, needsServerStrconv,
+			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, e.usesTime,
+			needsServerStrings, hasWebhookSecret, e.usesRawJSON, e.needsNetURL,
+			needsClientStrconv, needsServerStrconv,
 		),
 		ServerSpec:       srvSpec,
 		SecuritySchemes:  securitySchemes,
 		HasServerAuth:    hasServerAuth,
 		Envelope:         env,
-		HasServerInt:     hasServerInt,
-		HasServerFloat:   hasServerFloat,
-		HasServerBool:    hasServerBool,
+		HasServerInt:     hasServerInt || (enableClient && hasClientInt),
+		HasServerFloat:   hasServerFloat || (enableClient && hasClientFloat),
+		HasServerBool:    hasServerBool || (enableClient && hasClientBool),
+		HasServerTime:    hasServerTime || (enableClient && hasClientTime),
+		HasClientInt:     hasClientInt,
+		HasClientFloat:   hasClientFloat,
+		HasClientBool:    hasClientBool,
+		HasClientTime:    hasClientTime,
+		HasRespHeaders:   e.hasRespHeaders,
+		HasFormBody:      e.hasFormBody,
 		HasFileType:      hasFileType,
 		HasUpload:        hasUpload,
 		HasRefUnion:      hasRefUnion,
@@ -209,9 +232,9 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
-	hasStream, hasBinaryResp, needsServerBearerStrings bool,
-	srvSpec serverSpecView,
-	hasWebhookSecret, usesRawJSON, needsNetURL, needsClientStrconv, needsServerStrconv bool,
+	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, usesTime bool,
+	needsServerStrings, hasWebhookSecret, usesRawJSON, needsNetURL bool,
+	needsClientStrconv, needsServerStrconv bool,
 ) []string {
 	imps := map[string]bool{
 		"fmt": true,
@@ -219,7 +242,10 @@ func computeImports(
 	if hasMethods || enableClient || enableServer || enableWebhook {
 		imps["context"] = true
 	}
-	if hasEnvelope || usesRawJSON {
+	if usesTime {
+		imps["time"] = true
+	}
+	if hasEnvelope || usesRawJSON || hasFormJSON {
 		imps["encoding/json"] = true
 	}
 	if hasFileType {
@@ -246,7 +272,7 @@ func computeImports(
 		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http", "strings"} {
 			imps[pkg] = true
 		}
-		if needsNetURL {
+		if needsNetURL || hasFormBody {
 			imps["net/url"] = true
 		}
 		if needsClientStrconv {
@@ -263,15 +289,17 @@ func computeImports(
 		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
 			imps[pkg] = true
 		}
-		if srvSpec.HasPathToken || needsServerBearerStrings {
+		if needsServerStrings {
 			imps["strings"] = true
+		}
+		if hasFormBody {
+			imps["net/url"] = true
 		}
 		if needsServerStrconv {
 			imps["strconv"] = true
 		}
 		if hasUpload {
 			imps["mime/multipart"] = true
-			imps["strings"] = true
 		}
 	}
 	if enableWebhook {

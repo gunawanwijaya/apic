@@ -75,10 +75,10 @@ func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, 
 {{- end }}
 
 {{- if .HasBinaryResp }}
-func (_apicRuntime) handleBinary(s *Server, mux *http.ServeMux, pattern string, status int, defaultCT string, fn func(*http.Request) (io.ReadCloser, string, error)) {
+func (_apicRuntime) handleBinary(s *Server, mux *http.ServeMux, pattern string, status int, defaultCT string, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (io.ReadCloser, string, error)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 {{ template "server_path_token" . }}
-		body, ct, err := fn(r)
+		body, ct, err := fn(r{{ if .HasRespHeaders }}, w.Header(){{ end }})
 		if err != nil {
 			_apic.writeServerError(s, w, r, err)
 			return

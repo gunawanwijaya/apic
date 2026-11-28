@@ -169,7 +169,7 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 		return "*" + base, false
 	}
 	switch base {
-	case "bool", "int64", "float64", "string":
+	case "bool", "int64", "float64", "string", "time.Time":
 		return base, false
 	}
 	if e.doc.Components != nil {
@@ -210,6 +210,10 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 	case "string":
 		if s.XKind == "file" {
 			return "InputFile"
+		}
+		if s.Format == "date-time" {
+			e.usesTime = true
+			return "time.Time"
 		}
 		return "string"
 	case "array":

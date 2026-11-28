@@ -17,11 +17,36 @@
 		}
 {{- end }}
 {{- end }}
-{{- if .QueryParams }}
+{{- if or .QueryParams .QueryString }}
 		q := r.URL.Query()
+{{- if .QueryString }}
+		if err := func() error {
+{{ .QueryString.DecodeBody }}
+			return nil
+		}(); err != nil {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+{{- end }}
 {{- range .QueryParams }}
 {{- if .IsSlice }}
-{{- if and (eq .ScalarType "string") (eq .ElemType "string") }}
+{{- if .ExplodeFalse }}
+		for _, raw := range q[{{ printf "%q" .WireName }}] {
+			if raw == "" {
+				continue
+			}
+			for _, part := range strings.Split(raw, {{ printf "%q" .Delimiter }}) {
+{{- if eq .ScalarType "string" }}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "part" }})
+{{- else }}
+				rawV, err := {{ .ParseHelper }}(part)
+				if err != nil {
+					return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid query parameter %s: " .WireName) }} + err.Error()}
+				}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+			}
+		}
+{{- else if and (eq .ScalarType "string") (eq .ElemType "string") }}
 		if vals := q[{{ printf "%q" .WireName }}]; len(vals) > 0 {
 			req.{{ .GoName }} = append(req.{{ .GoName }}, vals...)
 		}
@@ -77,7 +102,24 @@
 {{- end }}
 {{- range .HeaderParams }}
 {{- if .IsSlice }}
-{{- if and (eq .ScalarType "string") (eq .ElemType "string") }}
+{{- if .ExplodeFalse }}
+		for _, raw := range r.Header.Values({{ printf "%q" .WireName }}) {
+			if raw == "" {
+				continue
+			}
+			for _, part := range strings.Split(raw, {{ printf "%q" .Delimiter }}) {
+{{- if eq .ScalarType "string" }}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "part" }})
+{{- else }}
+				rawV, err := {{ .ParseHelper }}(part)
+				if err != nil {
+					return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error()}
+				}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+			}
+		}
+{{- else if and (eq .ScalarType "string") (eq .ElemType "string") }}
 		if vals := r.Header.Values({{ printf "%q" .WireName }}); len(vals) > 0 {
 			req.{{ .GoName }} = append(req.{{ .GoName }}, vals...)
 		}
@@ -130,8 +172,81 @@
 		}
 {{- end }}
 {{- end }}
+{{- range .CookieParams }}
+{{- if .IsSlice }}
+{{- if .ExplodeFalse }}
+		for _, ck := range r.CookiesNamed({{ printf "%q" .WireName }}) {
+			if ck.Value == "" {
+				continue
+			}
+			for _, part := range strings.Split(ck.Value, {{ printf "%q" .Delimiter }}) {
+{{- if eq .ScalarType "string" }}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "part" }})
+{{- else }}
+				rawV, err := {{ .ParseHelper }}(part)
+				if err != nil {
+					return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid cookie %s: " .WireName) }} + err.Error()}
+				}
+				req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+			}
+		}
+{{- else }}
+		for _, ck := range r.CookiesNamed({{ printf "%q" .WireName }}) {
+{{- if eq .ScalarType "string" }}
+			req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "ck.Value" }})
+{{- else }}
+			rawV, err := {{ .ParseHelper }}(ck.Value)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid cookie %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "rawV" }})
+{{- end }}
+		}
+{{- end }}
+{{- if .Required }}
+		if len(req.{{ .GoName }}) == 0 {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required cookie %s" .WireName) }}}
+		}
+{{- end }}
+{{- else if .Required }}
+		{
+			ck, err := r.Cookie({{ printf "%q" .WireName }})
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required cookie %s" .WireName) }}}
+			}
+{{- if eq .ScalarType "string" }}
+			req.{{ .GoName }} = {{ .WrapParsed "ck.Value" }}
+{{- else }}
+			rawV, err := {{ .ParseHelper }}(ck.Value)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid cookie %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = {{ .WrapParsed "rawV" }}
+{{- end }}
+		}
+{{- else }}
+		if ck, err := r.Cookie({{ printf "%q" .WireName }}); err == nil {
+{{- if eq .ScalarType "string" }}
+			v := {{ .WrapParsed "ck.Value" }}
+			req.{{ .GoName }} = &v
+{{- else }}
+			rawV, err := {{ .ParseHelper }}(ck.Value)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid cookie %s: " .WireName) }} + err.Error()}
+			}
+			v := {{ .WrapParsed "rawV" }}
+			req.{{ .GoName }} = &v
+{{- end }}
+		}
+{{- end }}
+{{- end }}
 {{- if .HasBody }}
-{{- if .HasUpload }}
+{{- if .FormBody }}
+		if err := _apic.decodeFormRequest(r, &req); err != nil {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+{{- else if .HasUpload }}
 		cleanup, err := _apic.decodeUploadRequest(r, &req)
 		if err != nil {
 			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}

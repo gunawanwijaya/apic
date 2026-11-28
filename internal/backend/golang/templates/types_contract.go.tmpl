@@ -21,22 +21,46 @@ func (r *{{ .RequestType }}) _decodeMultipart(mp *_apicMultipartFiles) error {
 }
 {{- end }}
 {{- end }}
+{{- if .FormBody }}
+{{- if $.EnableClient }}
+func (r {{ .RequestType }}) _encodeForm() url.Values {
+{{ .EncodeFormBody }}
+}
+{{- end }}
+{{- if $.EnableServer }}
+func (r *{{ .RequestType }}) _decodeForm(v url.Values) error {
+{{ .DecodeFormBody }}
+}
+{{- end }}
+{{- end }}
 
 {{- if .ResponseBinary }}
 type {{ .ResponseType }} struct {
 	Body        io.ReadCloser
 	ContentType string
+{{- range .ResponseHeaders }}
+	{{ .GoName }} {{ .GoType }} `json:"-"`
+{{- end }}
 }
 {{- else if .ResponseEmpty }}
 type {{ .ResponseType }} struct {
+{{- range .ResponseHeaders }}
+	{{ .GoName }} {{ .GoType }} `json:"-"`
+{{- end }}
 }
 {{- else if .ResponseEmbedded }}
 type {{ .ResponseType }} struct {
 	{{ .ResponseGoType }}
+{{- range .ResponseHeaders }}
+	{{ .GoName }} {{ .GoType }} `json:"-"`
+{{- end }}
 }
 {{- else }}
 type {{ .ResponseType }} struct {
 	Result {{ .ResponseGoType }}
+{{- range .ResponseHeaders }}
+	{{ .GoName }} {{ .GoType }} `json:"-"`
+{{- end }}
 }
 {{- end }}
 

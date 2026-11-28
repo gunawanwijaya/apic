@@ -1,16 +1,29 @@
 {{ define "client_params" -}}
-{{- if or .PathParams .QueryParams }}
+{{- if or .PathParams .QueryParams .QueryString }}
 	reqPath := {{ printf "%q" .Path }}
 {{- range .PathParams }}
 	reqPath = strings.ReplaceAll(reqPath, {{ printf "%q" (printf "{%s}" .WireName) }}, {{ .FormatPathValue (printf "req.%s" .GoName) }})
 {{- end }}
-{{- if .QueryParams }}
+{{- if or .QueryParams .QueryString }}
 	q := make(url.Values)
+{{- if .QueryString }}
+{{ .QueryString.EncodeBody }}
+{{- end }}
 {{- range .QueryParams }}
 {{- if .IsSlice }}
+{{- if .ExplodeFalse }}
+	if len(req.{{ .GoName }}) > 0 {
+		vals := make([]string, len(req.{{ .GoName }}))
+		for i, item := range req.{{ .GoName }} {
+			vals[i] = {{ .FormatValue "item" }}
+		}
+		q.Set({{ printf "%q" .WireName }}, strings.Join(vals, {{ printf "%q" .Delimiter }}))
+	}
+{{- else }}
 	for _, item := range req.{{ .GoName }} {
 		q.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
 	}
+{{- end }}
 {{- else if .Required }}
 	q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
 {{- else }}
@@ -24,13 +37,23 @@
 	}
 {{- end }}
 {{- end }}
-{{- if .HeaderParams }}
+{{- if or .HeaderParams .CookieParams }}
 	hdrs := make(http.Header)
 {{- range .HeaderParams }}
 {{- if .IsSlice }}
+{{- if .ExplodeFalse }}
+	if len(req.{{ .GoName }}) > 0 {
+		vals := make([]string, len(req.{{ .GoName }}))
+		for i, item := range req.{{ .GoName }} {
+			vals[i] = {{ .FormatValue "item" }}
+		}
+		hdrs.Set({{ printf "%q" .WireName }}, strings.Join(vals, {{ printf "%q" .Delimiter }}))
+	}
+{{- else }}
 	for _, item := range req.{{ .GoName }} {
 		hdrs.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
 	}
+{{- end }}
 {{- else if .Required }}
 	hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
 {{- else }}
@@ -38,6 +61,29 @@
 		hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
 	}
 {{- end }}
+{{- end }}
+{{- if .CookieParams }}
+	var cookies []string
+{{- range .CookieParams }}
+{{- if .IsSlice }}
+	if len(req.{{ .GoName }}) > 0 {
+		vals := make([]string, len(req.{{ .GoName }}))
+		for i, item := range req.{{ .GoName }} {
+			vals[i] = {{ .FormatValue "item" }}
+		}
+		cookies = append(cookies, (&http.Cookie{Name: {{ printf "%q" .WireName }}, Value: strings.Join(vals, {{ printf "%q" .Delimiter }})}).String())
+	}
+{{- else if .Required }}
+	cookies = append(cookies, (&http.Cookie{Name: {{ printf "%q" .WireName }}, Value: {{ .FormatValue (printf "req.%s" .GoName) }}}).String())
+{{- else }}
+	if req.{{ .GoName }} != nil {
+		cookies = append(cookies, (&http.Cookie{Name: {{ printf "%q" .WireName }}, Value: {{ .FormatValue (printf "*req.%s" .GoName) }}}).String())
+	}
+{{- end }}
+{{- end }}
+	if len(cookies) > 0 {
+		hdrs.Set("Cookie", strings.Join(cookies, "; "))
+	}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -28,12 +28,12 @@ func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, acc
 {{- end }}
 
 {{- if .HasBinaryResp }}
-func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any) (io.ReadCloser, string, error) {
+func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any) (io.ReadCloser, string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
 	resp, err := _apic.openStream(ctx, c, method, path, "", hdrs, req)
 	if err != nil {
-		return nil, "", err
+		return nil, ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}
-	return resp.Body, resp.Header.Get("Content-Type"), nil
+	return resp.Body, resp.Header.Get("Content-Type"){{ if .HasRespHeaders }}, resp.Header{{ end }}, nil
 }
 {{- end }}
 

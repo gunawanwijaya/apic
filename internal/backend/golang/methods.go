@@ -72,6 +72,7 @@ func buildEnvelopeView(doc *openapi.Document) *envelopeView {
 type resolvedResponse struct {
 	status     int
 	schema     *openapi.Schema
+	headers    map[string]*openapi.Header
 	streamMode string // "", "sse", "ndjson", or "jsonseq"
 	streamCT   string
 	binary     bool
@@ -81,17 +82,17 @@ type resolvedResponse struct {
 func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 	inspect := func(code int, r *openapi.Response) resolvedResponse {
 		if r.XUnwrapped != nil {
-			return resolvedResponse{status: code, schema: r.XUnwrapped}
+			return resolvedResponse{status: code, schema: r.XUnwrapped, headers: r.Headers}
 		}
 		if mt := e.lookupMediaType(r.Content, "application/json"); mt != nil {
-			return resolvedResponse{status: code, schema: mt.Schema}
+			return resolvedResponse{status: code, schema: mt.Schema, headers: r.Headers}
 		}
 		if mt := e.lookupMediaType(r.Content, "text/event-stream"); mt != nil {
 			s := mt.ItemSchema
 			if s == nil {
 				s = mt.Schema
 			}
-			return resolvedResponse{status: code, schema: s, streamMode: "sse", streamCT: "text/event-stream"}
+			return resolvedResponse{status: code, schema: s, headers: r.Headers, streamMode: "sse", streamCT: "text/event-stream"}
 		}
 		for _, ct := range []string{"application/x-ndjson", "application/ndjson", "application/jsonl"} {
 			if mt := e.lookupMediaType(r.Content, ct); mt != nil {
@@ -99,7 +100,7 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 				if s == nil {
 					s = mt.Schema
 				}
-				return resolvedResponse{status: code, schema: s, streamMode: "ndjson", streamCT: ct}
+				return resolvedResponse{status: code, schema: s, headers: r.Headers, streamMode: "ndjson", streamCT: ct}
 			}
 		}
 		if mt := e.lookupMediaType(r.Content, "application/json-seq"); mt != nil {
@@ -107,15 +108,15 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 			if s == nil {
 				s = mt.Schema
 			}
-			return resolvedResponse{status: code, schema: s, streamMode: "jsonseq", streamCT: "application/json-seq"}
+			return resolvedResponse{status: code, schema: s, headers: r.Headers, streamMode: "jsonseq", streamCT: "application/json-seq"}
 		}
 		for _, ct := range sortedKeys(r.Content) {
 			mt := e.derefMediaType(r.Content[ct])
 			if isBinaryMediaType(ct, mt) {
-				return resolvedResponse{status: code, binary: true, binaryCT: ct}
+				return resolvedResponse{status: code, headers: r.Headers, binary: true, binaryCT: ct}
 			}
 		}
-		return resolvedResponse{status: code}
+		return resolvedResponse{status: code, headers: r.Headers}
 	}
 
 	for _, codeStr := range []string{"200", "201", "202", "204"} {
@@ -202,6 +203,59 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	return out
 }
 
+func (e *emitter) queryStringSchema(p openapi.Parameter) *openapi.Schema {
+	if p.Schema != nil {
+		return p.Schema
+	}
+	if len(p.Content) == 0 {
+		return nil
+	}
+	if mt := e.lookupMediaType(p.Content, "application/x-www-form-urlencoded"); mt != nil && mt.Schema != nil {
+		return mt.Schema
+	}
+	for _, ct := range sortedKeys(p.Content) {
+		if mt := e.derefMediaType(p.Content[ct]); mt != nil && mt.Schema != nil {
+			return mt.Schema
+		}
+	}
+	return nil
+}
+
+func (e *emitter) seedResponseFieldNames(embedded bool, empty bool, binary bool, goType string) map[string]int {
+	seen := make(map[string]int)
+	switch {
+	case binary:
+		seen["Body"] = 1
+		seen["ContentType"] = 1
+	case embedded:
+		seen[goType] = 1
+		if e.doc.Components != nil {
+			if s := e.doc.Components.Schemas[goType]; s != nil {
+				for _, f := range e.buildBodyFields(goType, s, make(map[string]int)) {
+					seen[f.Name] = 1
+				}
+			}
+		}
+	case !empty:
+		seen["Result"] = 1
+	}
+	return seen
+}
+
+func (e *emitter) trackParamScalar(scalar string) {
+	switch scalar {
+	case "int64":
+		e.hasIntParam = true
+	case "float64":
+		e.hasFloatParam = true
+	case "bool":
+		e.hasBoolParam = true
+	case "time.Time":
+		e.hasTimeParam = true
+		e.usesTime = true
+	}
+}
+
 func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodView {
 	supportedSchemes := make(map[string]bool, len(securitySchemes))
 	for _, sc := range securitySchemes {
@@ -225,9 +279,23 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 
 			seenFields := make(map[string]int)
 			var reqFields []fieldView
-			var pathParams, queryParams, headerParams []paramView
+			var pathParams, queryParams, headerParams, cookieParams []paramView
+			var queryString *queryStringView
 
 			for _, p := range mergeParameters(item.Parameters, op.Parameters) {
+				if p.In == "querystring" {
+					qs, qf, expParams, expFields := e.buildQueryStringBinding(p, e.queryStringSchema(p), seenFields)
+					if qs != nil && qf != nil {
+						queryString = qs
+						reqFields = append(reqFields, *qf)
+					}
+					for _, ep := range expParams {
+						queryParams = append(queryParams, ep)
+						e.trackParamScalar(ep.ScalarType)
+					}
+					reqFields = append(reqFields, expFields...)
+					continue
+				}
 				pv, fv, ok := e.buildParamView(p, seenFields)
 				if !ok {
 					continue
@@ -236,7 +304,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				switch p.In {
 				case "path":
 					pathParams = append(pathParams, pv)
-					if pv.ScalarType == "string" {
+					if pv.ScalarType == "string" || pv.ScalarType == "time.Time" {
 						e.needsNetURL = true
 					}
 				case "query":
@@ -244,20 +312,17 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 					e.needsNetURL = true
 				case "header":
 					headerParams = append(headerParams, pv)
+				case "cookie":
+					cookieParams = append(cookieParams, pv)
 				}
-				switch pv.ScalarType {
-				case "int64":
-					e.hasIntParam = true
-				case "float64":
-					e.hasFloatParam = true
-				case "bool":
-					e.hasBoolParam = true
-				}
+				e.trackParamScalar(pv.ScalarType)
 			}
 
 			hasBody := false
-			if bodySchema := e.requestBodySchema(op); bodySchema != nil {
+			formBody := false
+			if bodySchema, isForm := e.requestBodyInfo(op); bodySchema != nil {
 				hasBody = true
+				formBody = isForm
 				reqFields = append(reqFields, e.buildBodyFields(reqName, bodySchema, seenFields)...)
 			}
 
@@ -285,9 +350,22 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				}
 			}
 
+			var respHeaders []paramView
+			if res.streamMode == "" && len(res.headers) > 0 {
+				seenResp := e.seedResponseFieldNames(embedded, respEmpty, res.binary, respGoType)
+				for _, hName := range sortedKeys(res.headers) {
+					if strings.EqualFold(hName, "Content-Type") {
+						continue
+					}
+					if hv, ok := e.buildResponseHeaderView(hName, res.headers[hName], seenResp); ok {
+						respHeaders = append(respHeaders, hv)
+					}
+				}
+			}
+
 			reqAuth, allowedSchemes := e.resolveMethodSecurity(op, supportedSchemes)
 
-			methods = append(methods, methodView{
+			mv := methodView{
 				HTTPMethod:             mo.Method,
 				Path:                   path,
 				OperationID:            opID,
@@ -295,9 +373,12 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				Doc:                    cleanDoc(op.Summary),
 				SuccessStatus:          res.status,
 				HasBody:                hasBody,
+				FormBody:               formBody,
 				PathParams:             pathParams,
 				QueryParams:            queryParams,
 				HeaderParams:           headerParams,
+				CookieParams:           cookieParams,
+				QueryString:            queryString,
 				RequestType:            reqName,
 				RequestFields:          reqFields,
 				ResponseType:           respName,
@@ -306,11 +387,16 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				ResponseEmpty:          respEmpty,
 				ResponseBinary:         res.binary,
 				BinaryContentType:      res.binaryCT,
+				ResponseHeaders:        respHeaders,
 				StreamMode:             res.streamMode,
 				StreamContentType:      res.streamCT,
 				RequireAuth:            reqAuth,
 				SecuritySchemesLiteral: goStringSliceLiteral(allowedSchemes),
-			})
+			}
+			if formBody {
+				e.buildFormBodyCode(&mv)
+			}
+			methods = append(methods, mv)
 		}
 	}
 	return methods

@@ -95,7 +95,7 @@ func diffOperations(oldDoc, newDoc *Document, out *[]Change) {
 		}
 
 		diffOpSecurity(key, oldDoc.Security, oldE.op.Security, newDoc.Security, newE.op.Security, out)
-		diffParams(key, oldE.params, newE.params, out)
+		diffParams(key, oldDoc, oldE.params, newDoc, newE.params, out)
 		diffRequestBody(key, oldDoc, oldE.op.RequestBody, newDoc, newE.op.RequestBody, out)
 		diffResponses(key, oldDoc, oldE.op.Responses, newDoc, newE.op.Responses, out)
 	}
@@ -186,7 +186,48 @@ func diffOpSecurity(opKey string, oldDocSec []map[string][]string, oldOpSec *[]m
 	}
 }
 
-func diffParams(opKey string, oldParams, newParams []Parameter, out *[]Change) {
+func paramEffectiveSchema(doc *Document, p Parameter) *Schema {
+	if p.Schema != nil {
+		return p.Schema
+	}
+	if len(p.Content) == 0 {
+		return nil
+	}
+	if mt := findMedia(doc, p.Content, "application/x-www-form-urlencoded"); mt != nil && mt.Schema != nil {
+		return mt.Schema
+	}
+	var cts []string
+	for k := range p.Content {
+		cts = append(cts, k)
+	}
+	sort.Strings(cts)
+	for _, ct := range cts {
+		if mt := resolveMediaTypeRef(doc, p.Content[ct]); mt != nil && mt.Schema != nil {
+			return mt.Schema
+		}
+	}
+	return nil
+}
+
+func paramWireStyle(p Parameter) (style string, explode bool) {
+	style = p.Style
+	if style == "" {
+		switch p.In {
+		case "path", "header":
+			style = "simple"
+		default:
+			style = "form"
+		}
+	}
+	if p.Explode != nil {
+		explode = *p.Explode
+	} else {
+		explode = style == "form"
+	}
+	return style, explode
+}
+
+func diffParams(opKey string, oldDoc *Document, oldParams []Parameter, newDoc *Document, newParams []Parameter, out *[]Change) {
 	oldMap := make(map[string]Parameter, len(oldParams))
 	for _, p := range oldParams {
 		oldMap[p.In+":"+p.Name] = p
@@ -228,8 +269,10 @@ func diffParams(opKey string, oldParams, newParams []Parameter, out *[]Change) {
 				Detail:   "parameter became optional",
 			})
 		}
-		oldSig := schemaSignature(op.Schema)
-		newSig := schemaSignature(np.Schema)
+		oldS := paramEffectiveSchema(oldDoc, op)
+		newS := paramEffectiveSchema(newDoc, np)
+		oldSig := schemaSignature(oldS)
+		newSig := schemaSignature(newS)
 		if oldSig != newSig {
 			*out = append(*out, Change{
 				Kind:     ChangeModified,
@@ -238,6 +281,19 @@ func diffParams(opKey string, oldParams, newParams []Parameter, out *[]Change) {
 				Target:   target,
 				Detail:   fmt.Sprintf("type changed from %s to %s", oldSig, newSig),
 			})
+		}
+		if oldS != nil && newS != nil && oldS.Type == "array" && newS.Type == "array" {
+			oStyle, oExp := paramWireStyle(op)
+			nStyle, nExp := paramWireStyle(np)
+			if oStyle != nStyle || oExp != nExp {
+				*out = append(*out, Change{
+					Kind:     ChangeModified,
+					Breaking: true,
+					Scope:    "parameter",
+					Target:   target,
+					Detail:   fmt.Sprintf("serialization changed from (%s, explode=%t) to (%s, explode=%t)", oStyle, oExp, nStyle, nExp),
+				})
+			}
 		}
 	}
 
@@ -254,193 +310,6 @@ func diffParams(opKey string, oldParams, newParams []Parameter, out *[]Change) {
 				Scope:    "parameter",
 				Target:   opKey + " (" + np.In + " " + np.Name + ")",
 				Detail:   detail,
-			})
-		}
-	}
-}
-
-func baseMedia(ct string) string {
-	b, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ct)), ";")
-	return strings.TrimSpace(b)
-}
-
-func findMedia(doc *Document, content map[string]*MediaType, target string) *MediaType {
-	if mt := content[target]; mt != nil {
-		return resolveMediaTypeRef(doc, mt)
-	}
-	var keys []string
-	for k := range content {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if baseMedia(k) == target && content[k] != nil {
-			return resolveMediaTypeRef(doc, content[k])
-		}
-	}
-	return nil
-}
-
-func primaryBodySchema(doc *Document, rb *RequestBody) *Schema {
-	if rb == nil {
-		return nil
-	}
-	for _, ct := range []string{"application/json", "multipart/form-data", "application/x-www-form-urlencoded"} {
-		if mt := findMedia(doc, rb.Content, ct); mt != nil && mt.Schema != nil {
-			return mt.Schema
-		}
-	}
-	return nil
-}
-
-func diffRequestBody(opKey string, oldDoc *Document, oldRB *RequestBody, newDoc *Document, newRB *RequestBody, out *[]Change) {
-	oldS := primaryBodySchema(oldDoc, oldRB)
-	newS := primaryBodySchema(newDoc, newRB)
-
-	switch {
-	case oldS == nil && newS == nil:
-		return
-	case oldS == nil && newS != nil:
-		*out = append(*out, Change{
-			Kind:     ChangeAdded,
-			Breaking: newRB.Required,
-			Scope:    "requestBody",
-			Target:   opKey,
-			Detail:   "request body added",
-		})
-		return
-	case oldS != nil && newS == nil:
-		*out = append(*out, Change{
-			Kind:     ChangeRemoved,
-			Breaking: true,
-			Scope:    "requestBody",
-			Target:   opKey,
-			Detail:   "request body removed",
-		})
-		return
-	}
-
-	if oldS.Ref == "" && newS.Ref == "" {
-		oFlat := flattenObjectSchema(oldDoc, oldS)
-		nFlat := flattenObjectSchema(newDoc, newS)
-		if len(oFlat.Properties) > 0 || len(nFlat.Properties) > 0 {
-			diffObjectProperties("requestBody", opKey, oFlat, nFlat, out)
-			return
-		}
-	}
-	oldSig := schemaSignature(oldS)
-	newSig := schemaSignature(newS)
-	if oldSig != newSig {
-		*out = append(*out, Change{
-			Kind:     ChangeModified,
-			Breaking: true,
-			Scope:    "requestBody",
-			Target:   opKey,
-			Detail:   fmt.Sprintf("schema changed from %s to %s", oldSig, newSig),
-		})
-	}
-}
-
-func primaryResponseInfo(doc *Document, resps map[string]*Response) (code string, ct string, sig string) {
-	inspect := func(c string, r *Response) (string, string, string) {
-		if r.XUnwrapped != nil {
-			return c, "envelope", schemaSignature(r.XUnwrapped)
-		}
-		for _, media := range []string{
-			"application/json",
-			"text/event-stream",
-			"application/x-ndjson",
-			"application/ndjson",
-			"application/jsonl",
-			"application/json-seq",
-		} {
-			if mt := findMedia(doc, r.Content, media); mt != nil {
-				s := mt.ItemSchema
-				if s == nil {
-					s = mt.Schema
-				}
-				return c, media, schemaSignature(s)
-			}
-		}
-		var cts []string
-		for k := range r.Content {
-			cts = append(cts, k)
-		}
-		sort.Strings(cts)
-		if len(cts) > 0 {
-			mt := resolveMediaTypeRef(doc, r.Content[cts[0]])
-			norm := baseMedia(cts[0])
-			if mt != nil {
-				return c, norm, schemaSignature(mt.Schema)
-			}
-			return c, norm, "empty"
-		}
-		return c, "empty", "empty"
-	}
-
-	for _, c := range []string{"200", "201", "202", "204"} {
-		if r := resps[c]; r != nil {
-			return inspect(c, r)
-		}
-	}
-	var codes []string
-	for c := range resps {
-		if len(c) == 3 && c[0] == '2' {
-			codes = append(codes, c)
-		}
-	}
-	sort.Strings(codes)
-	if len(codes) > 0 {
-		return inspect(codes[0], resps[codes[0]])
-	}
-	return "", "empty", "empty"
-}
-
-func diffResponses(opKey string, oldDoc *Document, oldResps map[string]*Response, newDoc *Document, newResps map[string]*Response, out *[]Change) {
-	oldCode, oldCT, oldSig := primaryResponseInfo(oldDoc, oldResps)
-	newCode, newCT, newSig := primaryResponseInfo(newDoc, newResps)
-
-	if oldCT != newCT {
-		*out = append(*out, Change{
-			Kind:     ChangeModified,
-			Breaking: true,
-			Scope:    "response",
-			Target:   opKey,
-			Detail:   fmt.Sprintf("response media type changed from %s (%s) to %s (%s)", oldCT, oldCode, newCT, newCode),
-		})
-		return
-	}
-	if oldSig != newSig {
-		*out = append(*out, Change{
-			Kind:     ChangeModified,
-			Breaking: true,
-			Scope:    "response",
-			Target:   opKey,
-			Detail:   fmt.Sprintf("response schema changed from %s to %s", oldSig, newSig),
-		})
-	}
-}
-
-func diffWebhooks(oldDoc, newDoc *Document, out *[]Change) {
-	for k := range oldDoc.Webhooks {
-		if _, ok := newDoc.Webhooks[k]; !ok {
-			*out = append(*out, Change{
-				Kind:     ChangeRemoved,
-				Breaking: true,
-				Scope:    "webhook",
-				Target:   k,
-				Detail:   "webhook removed",
-			})
-		}
-	}
-	for k := range newDoc.Webhooks {
-		if _, ok := oldDoc.Webhooks[k]; !ok {
-			*out = append(*out, Change{
-				Kind:     ChangeAdded,
-				Breaking: false,
-				Scope:    "webhook",
-				Target:   k,
-				Detail:   "webhook added",
 			})
 		}
 	}

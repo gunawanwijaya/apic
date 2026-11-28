@@ -134,10 +134,10 @@ func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 {{- end }}
 }
 
-func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any) error {
+func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any) ({{ if .HasRespHeaders }}http.Header, {{ end }}error) {
 	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
-		return err
+		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
 	hc := c.Client
 	if hc == nil {
@@ -145,15 +145,17 @@ func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hd
 	}
 	resp, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
 	raw, err := _apic.decodeResponse(resp)
 	if err != nil {
-		return err
+		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
 	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
-		return json.Unmarshal(raw, dst)
+		if err := json.Unmarshal(raw, dst); err != nil {
+			return {{ if .HasRespHeaders }}nil, {{ end }}err
+		}
 	}
-	return nil
+	return {{ if .HasRespHeaders }}resp.Header, {{ end }}nil
 }
 {{- end }}

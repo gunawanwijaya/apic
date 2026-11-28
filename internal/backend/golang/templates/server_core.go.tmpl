@@ -32,20 +32,10 @@ func (_apicRuntime) unimpl(method string) error {
 }
 
 {{- if .EnableServer }}
-{{- if .HasServerInt }}
-func (_apicRuntime) parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
-{{- end }}
-{{- if .HasServerFloat }}
-func (_apicRuntime) parseFloat64(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
-{{- end }}
-{{- if .HasServerBool }}
-func (_apicRuntime) parseBool(s string) (bool, error) { return strconv.ParseBool(s) }
-{{- end }}
-
-func (_apicRuntime) handle(s *Server, mux *http.ServeMux, pattern string, status int, fn func(*http.Request) (any, error)) {
+func (_apicRuntime) handle(s *Server, mux *http.ServeMux, pattern string, status int, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (any, error)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 {{ template "server_path_token" . }}
-		res, err := fn(r)
+		res, err := fn(r{{ if .HasRespHeaders }}, w.Header(){{ end }})
 		if err != nil {
 			_apic.writeServerError(s, w, r, err)
 			return
@@ -67,5 +57,25 @@ func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
 	}
 	return json.Unmarshal(raw, dst)
 }
+
+{{- if .HasFormBody }}
+func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeForm(url.Values) error }) error {
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	vals, err := url.ParseQuery(string(raw))
+	if err != nil {
+		return err
+	}
+	return dst._decodeForm(vals)
+}
+{{- end }}
 {{- end }}
 {{- end }}

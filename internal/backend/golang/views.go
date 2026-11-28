@@ -2,6 +2,7 @@ package golang
 
 import (
 	"fmt"
+	"strings"
 )
 
 type serverSpecView struct {
@@ -142,13 +143,15 @@ type inlineBranchView struct {
 }
 
 type paramView struct {
-	WireName   string
-	GoName     string
-	ScalarType string
-	ElemType   string
-	GoType     string
-	Required   bool
-	IsSlice    bool
+	WireName     string
+	GoName       string
+	ScalarType   string
+	ElemType     string
+	GoType       string
+	Required     bool
+	IsSlice      bool
+	ExplodeFalse bool
+	Delimiter    string
 }
 
 func (p paramView) scalarExpr(expr string) string {
@@ -167,6 +170,8 @@ func (p paramView) FormatValue(expr string) string {
 		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", se)
 	case "bool":
 		return fmt.Sprintf("strconv.FormatBool(%s)", se)
+	case "time.Time":
+		return fmt.Sprintf("%s.Format(time.RFC3339Nano)", strings.TrimPrefix(se, "*"))
 	default:
 		return se
 	}
@@ -175,6 +180,9 @@ func (p paramView) FormatValue(expr string) string {
 func (p paramView) FormatPathValue(expr string) string {
 	if p.ScalarType == "string" {
 		return fmt.Sprintf("url.PathEscape(%s)", p.scalarExpr(expr))
+	}
+	if p.ScalarType == "time.Time" {
+		return fmt.Sprintf("url.PathEscape(%s)", p.FormatValue(expr))
 	}
 	return p.FormatValue(expr)
 }
@@ -194,9 +202,19 @@ func (p paramView) ParseHelper() string {
 		return "_apic.parseFloat64"
 	case "bool":
 		return "_apic.parseBool"
+	case "time.Time":
+		return "_apic.parseTime"
 	default:
 		return ""
 	}
+}
+
+type queryStringView struct {
+	FieldName  string
+	GoType     string
+	Required   bool
+	EncodeBody string
+	DecodeBody string
 }
 
 type methodView struct {
@@ -207,6 +225,9 @@ type methodView struct {
 	Doc                    string
 	SuccessStatus          int
 	HasBody                bool
+	FormBody               bool
+	EncodeFormBody         string
+	DecodeFormBody         string
 	HasUpload              bool
 	HasUploadBody          string
 	WriteMultipartBody     string
@@ -214,6 +235,8 @@ type methodView struct {
 	PathParams             []paramView
 	QueryParams            []paramView
 	HeaderParams           []paramView
+	CookieParams           []paramView
+	QueryString            *queryStringView
 	RequestType            string
 	RequestFields          []fieldView
 	ResponseType           string
@@ -222,6 +245,7 @@ type methodView struct {
 	ResponseEmpty          bool
 	ResponseBinary         bool
 	BinaryContentType      string
+	ResponseHeaders        []paramView
 	StreamMode             string // "", "sse", "ndjson", or "jsonseq"
 	StreamContentType      string
 	RequireAuth            bool

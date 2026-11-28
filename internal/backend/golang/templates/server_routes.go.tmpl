@@ -1,3 +1,39 @@
+{{ define "server_response_headers" -}}
+{{- range .ResponseHeaders }}
+{{- if .IsSlice }}
+{{- if .ExplodeFalse }}
+		if len(resp.{{ .GoName }}) > 0 {
+			vals := make([]string, len(resp.{{ .GoName }}))
+			for i, item := range resp.{{ .GoName }} {
+				vals[i] = {{ .FormatValue "item" }}
+			}
+			wHdr.Set({{ printf "%q" .WireName }}, strings.Join(vals, {{ printf "%q" .Delimiter }}))
+		}
+{{- else }}
+		for _, item := range resp.{{ .GoName }} {
+			wHdr.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
+		}
+{{- end }}
+{{- else if .Required }}
+{{- if eq .ScalarType "string" }}
+		if resp.{{ .GoName }} != "" {
+			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
+		}
+{{- else if eq .ScalarType "time.Time" }}
+		if !resp.{{ .GoName }}.IsZero() {
+			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
+		}
+{{- else }}
+		wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
+{{- end }}
+{{- else }}
+		if resp.{{ .GoName }} != nil {
+			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*resp.%s" .GoName) }})
+		}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{ define "server_routes" -}}
 // NewServer constructs an http.Handler with all enabled routes pre-registered.
 func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
@@ -19,9 +55,9 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- if .StreamMode }}
 	_apic.handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8"{{ else }}{{ printf "%q" .StreamContentType }}{{ end }}, {{ printf "%q" .StreamMode }}, func(r *http.Request, emit func(any) error) error {
 {{- else if .ResponseBinary }}
-	_apic.handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request) (io.ReadCloser, string, error) {
+	_apic.handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (io.ReadCloser, string, error) {
 {{- else }}
-	_apic.handle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, func(r *http.Request) (any, error) {
+	_apic.handle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (any, error) {
 {{- end }}
 		hp := s.h{{ .GoName }}.Load()
 		if hp == nil {
@@ -56,15 +92,41 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 		return nil
 {{- else if .ResponseBinary }}
 		resp, err := (*hp)(r.Context(), req)
-		return resp.Body, resp.ContentType, err
+		if err != nil {
+			return nil, "", err
+		}
+{{ template "server_response_headers" . }}
+		return resp.Body, resp.ContentType, nil
 {{- else if .ResponseEmpty }}
+{{- if .ResponseHeaders }}
+		resp, err := (*hp)(r.Context(), req)
+		if err != nil {
+			return nil, err
+		}
+{{ template "server_response_headers" . }}
+		return nil, nil
+{{- else }}
 		_, err := (*hp)(r.Context(), req)
 		return nil, err
+{{- end }}
 {{- else if .ResponseEmbedded }}
+{{- if .ResponseHeaders }}
+		resp, err := (*hp)(r.Context(), req)
+		if err != nil {
+			return nil, err
+		}
+{{ template "server_response_headers" . }}
+		return resp, nil
+{{- else }}
 		return (*hp)(r.Context(), req)
+{{- end }}
 {{- else }}
 		resp, err := (*hp)(r.Context(), req)
-		return resp.Result, err
+		if err != nil {
+			return nil, err
+		}
+{{ template "server_response_headers" . }}
+		return resp.Result, nil
 {{- end }}
 	})
 {{- end }}
