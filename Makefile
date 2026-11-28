@@ -1,4 +1,13 @@
-.PHONY: build vet test cover bench fuzz examples smoke-telegram clean
+.PHONY: build vet test cover bench fuzz stats examples smoke-telegram clean
+
+cover: vet
+	go run ./scripts/devstats cover -by=file -warn-cover=80
+
+bench:
+	go run ./scripts/devstats bench -sort=ns
+
+stats:
+	go run ./scripts/devstats all -warn-loc=450 -warn-cover=80
 
 build:
 	mkdir -p bin
@@ -9,14 +18,6 @@ vet:
 
 test: vet
 	go test -race -count=1 -v ./...
-
-cover: vet
-	go test -race -coverpkg=./... -coverprofile=coverage.out ./...
-	go tool cover -func=coverage.out | tail -n 15
-	@rm -f coverage.out
-
-bench:
-	go test -run=^$$ -bench=. -benchmem ./internal/yaml ./internal/openapi ./internal/backend/golang
 
 fuzz:
 	go test -run=^$$ -fuzz=FuzzToJSON -fuzztime=5s ./internal/yaml
