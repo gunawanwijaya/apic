@@ -16,9 +16,10 @@ cover: vet
 	@rm -f coverage.out
 
 bench:
-	go test -run=^$$ -bench=. -benchmem ./internal/openapi ./internal/backend/golang
+	go test -run=^$$ -bench=. -benchmem ./internal/yaml ./internal/openapi ./internal/backend/golang
 
 fuzz:
+	go test -run=^$$ -fuzz=FuzzToJSON -fuzztime=5s ./internal/yaml
 	go test -run=^$$ -fuzz=FuzzParseAndUpgrade -fuzztime=5s ./internal/openapi
 	go test -run=^$$ -fuzz=FuzzDiff -fuzztime=5s ./internal/openapi
 	go test -run=^$$ -fuzz=FuzzGenerate -fuzztime=5s ./internal/backend/golang
