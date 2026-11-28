@@ -1,5 +1,7 @@
 .PHONY: build vet test cover bench fuzz stats hooks pre-commit examples smoke-telegram clean
 
+EXAMPLE_DIRS := examples/rest-openapi examples/swagger2-petstore examples/stripe-checkout examples/github-rest examples/openai-responses
+
 hooks:
 	go run ./scripts/devstats pre-commit -install
 
@@ -26,14 +28,11 @@ test: vet
 	go test -race -count=1 -v ./...
 
 fuzz:
-	go test -run=^$$ -fuzz=FuzzToJSON -fuzztime=5s ./internal/yaml
-	go test -run=^$$ -fuzz=FuzzParseAndUpgrade -fuzztime=5s ./internal/openapi
-	go test -run=^$$ -fuzz=FuzzDiff -fuzztime=5s ./internal/openapi
-	go test -run=^$$ -fuzz=FuzzGenerate -fuzztime=5s ./internal/backend/golang
+	go test -run=^$$ -fuzz=FuzzToJSON -fuzztime=5s ./internal/yaml go test -run=^$$ -fuzz=FuzzParseAndUpgrade -fuzztime=5s ./internal/openapi
+	go test -run=^$$ -fuzz=FuzzDiff -fuzztime=5s ./internal/openapi go test -run=^$$ -fuzz=FuzzGenerate -fuzztime=5s ./internal/backend/golang
 
 examples:
-	cd examples/rest-openapi && go generate . && go vet . && go test -race -v .
-	rm -f examples/rest-openapi/*_gen.go examples/rest-openapi/*_gen_test.go
+	@for dir in $(EXAMPLE_DIRS); do echo "==> $$dir" && (cd $$dir && go generate . && go vet . && go test -race -count=1 -v .) && rm -f $$dir/*_gen.go $$dir/*_gen_test.go $$dir/*_gen.json || exit 1; done
 
 smoke-telegram:
 	@rm -rf ./tmp/apic-smoke && mkdir -p ./tmp/apic-smoke/contract
@@ -47,4 +46,4 @@ smoke-telegram:
 
 clean:
 	rm -rf bin coverage.out ./tmp
-	rm -f examples/*/*_gen.go examples/*/*_gen_test.go
+	rm -f examples/*/*_gen.go examples/*/*_gen_test.go examples/*/*_gen.json

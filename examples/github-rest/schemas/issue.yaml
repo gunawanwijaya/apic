@@ -1,0 +1,28 @@
+components:
+  schemas:
+    Issue:
+      type: object
+      required:
+        - number
+        - title
+        - created_at
+      properties:
+        number:
+          type: integer
+          format: int64
+        title:
+          type: string
+        assignee:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+    UnusedPullRequest:
+      type: object
+      required:
+        - draft
+      properties:
+        draft:
+          type: boolean

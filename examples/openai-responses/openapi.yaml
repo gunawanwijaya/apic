@@ -1,0 +1,105 @@
+openapi: 3.2.1
+info:
+  title: OpenAI-Style Responses & Streaming API
+  version: 2026-04-01
+security:
+  - bearerAuth: []
+paths:
+  /v1/responses/stream:
+    post:
+      operationId: streamResponse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - model
+                - input
+              properties:
+                model:
+                  type: string
+                input:
+                  type: string
+      responses:
+        "200":
+          description: SSE stream of typed response events via OpenAPI 3.2 itemSchema
+          content:
+            text/event-stream:
+              itemSchema:
+                $ref: "#/components/schemas/StreamEvent"
+        "422":
+          description: Unprocessable model request (RFC 9457 Problem Details)
+          content:
+            application/problem+json:
+              schema: {}
+  /v1/responses:
+    query:
+      operationId: queryResponses
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - filter
+              properties:
+                filter:
+                  type: string
+      responses:
+        "200":
+          description: Matching response IDs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    TextDeltaEvent:
+      type: object
+      required:
+        - type
+        - delta
+      properties:
+        type:
+          type: string
+          const: response.output_text.delta
+        delta:
+          type: string
+    CompletedEvent:
+      type: object
+      required:
+        - type
+        - total_tokens
+      properties:
+        type:
+          type: string
+          const: response.completed
+        total_tokens:
+          type: integer
+          format: int64
+    UnknownEvent:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+    StreamEvent:
+      oneOf:
+        - $ref: "#/components/schemas/TextDeltaEvent"
+        - $ref: "#/components/schemas/CompletedEvent"
+      discriminator:
+        propertyName: type
+        mapping:
+          response.output_text.delta: "#/components/schemas/TextDeltaEvent"
+          response.completed: "#/components/schemas/CompletedEvent"
+        defaultMapping: "#/components/schemas/UnknownEvent"

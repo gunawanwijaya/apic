@@ -1,44 +1,23 @@
-# apic — Zero-Dependency API Spec & Go SDK Compiler
+# apic — Zero-Dependency OpenAPI & Go SDK Compiler
 
 [![CI](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/gunawanwijaya/apic.svg)](https://pkg.go.dev/github.com/gunawanwijaya/apic)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-`apic` is a pure-Go (`stdlib`-only) compiler that parses OpenAPI 3.1.0 contracts—and sharded upstream vendor documentation—into **single-file, zero-dependency Go SDKs** (schemas + symmetric `API` contract, `Client`, `securitySchemes` transports + `Server.Auth`, `iter.Seq2` streaming, and concurrency-safe `Server` + `Webhook`) designed for `//go:generate`.
+`apic` is a 100% pure-Go (`stdlib`-only) compiler that ingests **Swagger 2.0** and **OpenAPI 3.0 / 3.1 / 3.2.1** contracts in **JSON or YAML** (including multi-file `$ref` graphs and sharded upstream vendor docs) and emits **single-file, zero-dependency Go SDKs** (`API` interface, `*Client`, `securitySchemes` transports + `Server.Auth`, `iter.Seq2` streaming, typed RFC 9457 errors, and concurrency-safe `*Server` + `Webhook`) built for `//go:generate`.
 
-No upstream vendor specs or generated SDK blobs are tracked in the root module—`apic` ships strictly as a deterministic compiler toolchain, combining `protoc`'s IR boundary with `mockgen`'s single-file `go:generate` workflow.
-
----
-
-## Why `apic` Exists
-
-Generic OpenAPI code generators (`oapi-codegen`, `ogen`) pull heavy dependency trees or choke on polymorphic RPC specs. `apic` handles **modern OpenAPI 3.1 REST**, **SSE/NDJSON streaming**, and **gnarly RPC APIs** (such as the ~600-shard **Telegram Bot API**) in pure `stdlib`:
-
-1. **Sharded Upstream Docs to Locked OpenAPI 3.1.0 (`apic spec`) + Semantic Diff (`apic diff`):** Crawls sharded Markdown graphs concurrently over HTTP/2 with exponential backoff on transient `429`/`5xx` errors, locking a validated `openapi.json` stamped with `x-apic-source-sha256`. `apic diff -fail-on-breaking` gates breaking contract changes in CI.
-2. **Symmetric REST + RPC `API` Contract (`mockgen`-Ready):** Compiles `GET`, `POST`, `PUT`, `PATCH`, and `DELETE` operations—binding typed `path`, `query`, and `header` parameters (including `$ref` enums and slices) alongside request bodies onto `<Op>Request` and `<Op>Response` (`200`/`201`/`204`) structs on a single `API` interface.
-3. **Real-World OpenAPI 3.1 Completeness:** Supports `"type": ["T", "null"]` and nullable `$ref`s (`anyOf: [{$ref}, {type: "null"}]`), typed `enum` constants, `additionalProperties` (`false`, `true`, or typed `map[string]V`), `allOf` struct composition, `oneOf`/`anyOf` sealed discriminated & overlap unions, and Go `json:"...,omitzero"` struct tags.
-4. **Native `iter.Seq2` Streaming & Binary Downloads:** Compiles `text/event-stream` (SSE) and `application/x-ndjson` endpoints to stdlib `iter.Seq2[<Op>Response, error]` across `API`, `*Client`, and `*Server` (with `http.ResponseController` per-event flushing), plus unbuffered `io.ReadCloser` binary downloads.
-5. **First-Class `securitySchemes` & Zero-`reflect` Multipart:** Generates composable `http.RoundTripper` helpers (`Bearer` with static `Token` or dynamic `TokenFunc`, `Basic`, and `header`/`query`/`cookie` API keys), pre-decode `Server.Auth` middleware honoring public `security: []` overrides, and streaming `io.Pipe` multipart encoders/decoders (including `attach://` hoisting across slices, unions, `allOf` embeds, and `map[string]InputFile`).
+No external dependencies exist in `go.mod` or in any generated SDK—even YAML 1.2 parsing, `$ref` bundling, form encoding, and multipart `io.Pipe` streaming are implemented in pure Go `stdlib`.
 
 ---
 
-## Compiler Pipeline
+## Key Capabilities (`v0.4.0`)
 
-```text
-Upstream Vendor Docs (or hand-authored OpenAPI 3.1.0 JSON)
-   │
-   ▼  apic spec -format telegram/bot -in <url-or-dir> -out openapi.json
-Normalized OpenAPI 3.1.0 Contract (openapi.json)
-   │  • Consumable standalone by Scalar, Swagger UI, Postman/Bruno, openapi-typescript
-   │  • CI breaking-change gate: apic diff -fail-on-breaking old.json new.json
-   │
-   ▼  //go:generate go tool apic gen -in openapi.json -out sdk_gen.go -pkg sdk
-Zero-Dependency Go SDK (stdlib only, _apicRuntime isolated)
-   ├── base     : Always emitted — enums, structs, unions, InputFile & symmetric API interface
-   ├── client   : *http.Client wrapper, auth/server-var RoundTrippers, iter.Seq2 & io.Pipe multipart
-   ├── server   : Race-free chainable http.Handler (NewServer, Auth, OnError) with 501 unwired defaults
-   └── webhook  : Constant-time secret-verified webhook routes mounted directly on Server
-```
+1. **Multi-Era OpenAPI `2.0`–`3.2.1` + Native Zero-Dep YAML:** Accepts Swagger `2.0`, OpenAPI `3.0.x`, `3.1.x`, and `3.2.1` in `.json` or `.yaml` while preserving exact source property ordering. Bundles local multi-file `$ref` shards, hoists JSON Schema `$defs`, and dereferences component `parameters`, `requestBodies`, `responses`, `headers`, `pathItems`, and `mediaTypes`.
+2. **REST Wire Completeness:** Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, OpenAPI 3.2 `QUERY`, and `additionalOperations`; typed `path`, `query` (including CSV `explode: false`), `header`, `cookie`, and `in: "querystring"` parameters; `application/x-www-form-urlencoded` bodies; typed response headers (`ETag`, `Request-Id`, `Location`); and `time.Time` (`date-time`), civil `Date` (`date`), `[]byte` (`byte`), and `uuid` formats.
+3. **Typed `4xx`/`5xx`/`default` & RFC 9457 `ProblemDetails` Errors:** Compiles documented error schemas and `application/problem+json` responses into typed Go `error` values compatible with `errors.As` symmetrically across `*Client` and `*Server`.
+4. **Native `iter.Seq2` Streaming & Zero-`reflect` Multipart:** Compiles `text/event-stream` (SSE `schema` and OpenAPI 3.2 `itemSchema`), `application/x-ndjson`, `application/jsonl`, and `application/json-seq` (`0x1E`) endpoints to `iter.Seq2[<Op>Response, error]`, alongside streaming `io.Pipe` multipart uploads and `io.ReadCloser` binary downloads.
+5. **First-Class `securitySchemes` & Discriminated Unions:** Emits `Bearer`, `Basic`, and `header`/`query`/`cookie` `apiKey` `http.RoundTripper`s, pre-decode `Server.Auth` middleware, and sealed `oneOf`/`anyOf` unions (including OpenAPI 3.2 `discriminator.defaultMapping` fallbacks).
 
 ---
 
@@ -47,58 +26,36 @@ Zero-Dependency Go SDK (stdlib only, _apicRuntime isolated)
 ### 1. Pin `apic` (and Optional `mockgen`) as Go Tools (Go 1.26+)
 
 ```bash
-go get -tool github.com/gunawanwijaya/apic/cmd/apic@latest
+go get -tool [github.com/gunawanwijaya/apic/cmd/apic@latest](https://github.com/gunawanwijaya/apic/cmd/apic@latest)
 go get -tool go.uber.org/mock/mockgen@latest
 ```
 
-*(Or install globally via `go install github.com/gunawanwijaya/apic/cmd/apic@latest`.)*
-
-### 2. Compile & Lock `openapi.json` (Skip If You Already Have OpenAPI 3.1 JSON)
-
-```bash
-go tool apic spec \
-  -format telegram/bot \
-  -in https://core.telegram.org/bots/api.md \
-  -out ./internal/tgbot/openapi.json
-```
-
-### 3. Add `//go:generate` Directives
+### 2. Add `//go:generate` Directives (JSON or YAML, Any OpenAPI Version)
 
 ```go
-//go:generate go tool apic gen -in openapi.json -out sdk_gen.go -pkg tasks
+//go:generate go tool apic gen -in openapi.yaml -out sdk_gen.go -pkg tasks
 //go:generate go tool mockgen -typed -destination=sdk_mock_gen_test.go -package=tasks . API
 package tasks
 ```
 
-Run `go generate ./...` (100% offline, under 100 ms), then wire standard `net/http` primitives:
+Run `go generate ./...`, then compose standard `net/http` primitives:
 
 ```go
-// Compose standard *http.Client timeouts and generated securityScheme RoundTrippers:
 cli := tasks.NewClient(&http.Client{
 	Timeout:   15 * time.Second,
 	Transport: tasks.BearerAuthTransport{Base: http.DefaultTransport, Token: os.Getenv("API_TOKEN")},
 })
 
-// Consume SSE / NDJSON streams via Go stdlib range-over-func (iter.Seq2):
 for ev, err := range cli.StreamTaskEvents(ctx, tasks.StreamTaskEventsRequest{}) {
 	if err != nil {
+		var prob *tasks.ProblemDetails
+		if errors.As(err, &prob) {
+			log.Printf("problem %d: %s", prob.Status, prob.Detail)
+		}
 		return err
 	}
 	fmt.Println(ev.ID, ev.Title)
 }
-
-// Mount concurrency-safe Server + Auth + secret-verified Webhook (unwired routes return 501):
-srv := tasks.NewServer().
-	Auth(func(ctx context.Context, creds tasks.AuthCredentials) (context.Context, error) {
-		return verifyJWT(ctx, creds.BearerAuth)
-	}).
-	OnError(func(r *http.Request, err error) {
-		log.Printf("%s %s failed: %v", r.Method, r.URL.Path, err)
-	}).
-	Webhook(os.Getenv("WEBHOOK_SECRET"), func(ctx context.Context, evt *tasks.Task) error {
-		return handleTaskWebhook(ctx, evt)
-	})
-http.ListenAndServe(":8080", srv)
 ```
 
 ---
@@ -106,66 +63,36 @@ http.ListenAndServe(":8080", srv)
 ## CLI Reference
 
 ```text
-apic spec -format <format> -in <url-or-dir> -out <openapi.json>
-  -format      Upstream specification format (default: "telegram/bot")
-  -in          Seed URL or local shard directory
-  -out         Output OpenAPI 3.1.0 JSON path (default: "openapi.json")
-
-apic gen -in <openapi.json> -out <file_gen.go> -pkg <package> [-components <list>] [-methods <list>]
-  -in          Input OpenAPI 3.1.0 JSON path (default: "openapi.json")
-  -out         Output Go file path (default: "apic_gen.go")
-  -pkg         Target Go package name (default: "sdk")
-  -components  Optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)
-  -methods     Optional operationId allowlist; tree-shakes unreachable schemas & unused imports
-
-apic diff [-json] [-fail-on-breaking] <old.json> <new.json>
-  -json              Emit machine-readable JSON diff report
-  -fail-on-breaking  Exit non-zero if any breaking API change is detected
-
+apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json [-target 3.2|3.1]
+apic upgrade -in <spec.json|yaml> -out openapi.json [-target 3.2|3.1] [-allow-remote]
+apic gen     -in <spec.json|yaml> -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list] [-allow-remote]
+apic diff    [-json] [-fail-on-breaking] [-allow-remote] <old.json|yaml> <new.json|yaml>
 apic version
-  Prints the apic module version, VCS revision, and Go toolchain version.
 ```
 
 ---
 
-## Repository Structure
+## Multi-Version Showcase Suite (`examples/`)
 
-```text
-apic/
-├── doc.go                                 # Module-level GoDoc overview
-├── cmd/apic/main.go                       # CLI entrypoint (`spec`, `gen`, `diff`, `version`)
-├── examples/
-│   ├── rest-openapi/                      # OpenAPI 3.1 CRUD + Bearer auth + SSE stream + enums + mockgen
-│   └── telegram-bot/                      # Tree-shaken Telegram Bot API + streaming multipart + mockgen
-├── internal/
-│   ├── openapi/
-│   │   ├── spec.go                        # Normalized OpenAPI 3.1.0 AST & boolean/nullable JSON codecs
-│   │   ├── filter.go                      # Case-insensitive reachability tree-shaker
-│   │   └── diff.go                        # Semantic breaking/non-breaking OpenAPI 3.1 diff engine
-│   ├── frontend/telegram/bot/             # Concurrent HTTP/2 shard crawler & Markdown parser
-│   ├── backend/golang/
-│   │   ├── generate.go                    # Public Generate() API, import pruner & template executor
-│   │   ├── views.go                       # Template ViewModels & typed parameter helpers
-│   │   ├── build.go / schemas.go          # Struct/allOf, enum, union & nullable type builders
-│   │   ├── methods.go / security.go       # REST/RPC operations, SSE/NDJSON/binary & securitySchemes
-│   │   ├── multipart.go                   # Zero-reflect streaming multipart reachability & codegen
-│   │   └── templates/*.go.tmpl            # Modular embedded templates for types, client, server & auth
-│   └── e2e_test.go                        # Self-compiling Client <-> Server <-> Webhook E2E suite
-├── Makefile                               # build, vet, test, examples, smoke-telegram, clean
-└── .github/workflows/ci.yml               # Offline CI verification pipeline
-```
+Each directory under `examples/` is an isolated, offline Go module tested under `-race` via `make examples`:
+
+| Example | Spec Dialect | Features Demonstrated |
+| :--- | :--- | :--- |
+| [`examples/rest-openapi`](examples/rest-openapi) | OpenAPI `3.1.0` JSON | Baseline CRUD, Bearer auth, SSE `iter.Seq2`, nullable fields, webhook & `mockgen` |
+| [`examples/swagger2-petstore`](examples/swagger2-petstore) | Swagger `2.0` YAML | `apic upgrade` -> `apic gen`, `definitions`, CSV query slices, `apiKey` auth, typed `404` & `mockgen` |
+| [`examples/stripe-checkout`](examples/stripe-checkout) | OpenAPI `3.0.3` YAML | `application/x-www-form-urlencoded`, HTTP Basic auth, `Idempotency-Key`, typed `Request-Id` response header & `400` error |
+| [`examples/github-rest`](examples/github-rest) | OpenAPI `3.1.0` Multi-File YAML | Cross-file `./schemas/*.yaml` `$ref` bundling, `time.Time`, `ETag` response header & `-methods` tree-shaking |
+| [`examples/openai-responses`](examples/openai-responses) | OpenAPI `3.2.1` YAML | SSE `itemSchema` streaming, HTTP `QUERY` verb, `discriminator.defaultMapping` fallback & RFC 9457 `ProblemDetails` |
 
 ---
 
-## Verification
+## Verification & Quality Gates
+
+Every commit enforces zero external dependencies in `go.mod`, `gofmt` (Go 1.26), `<= 450` LOC per file, `>= 80%` statement coverage per file (`>= 85%` total), `golangci-lint` v2, and CodeQL:
 
 ```bash
-# Offline unit tests + self-compiling SDK round-trip E2E suite (-race)
-make test
-
-# Regenerate & test standalone REST and Telegram example modules
-make examples
-
-# Optional: live crawl & compile all ~600 shards from core.telegram.org
-make smoke-telegram
+make pre-commit   # gofmt, zero-dep go.mod, <=450 LOC ceiling, go vet, golangci-lint
+make cover        # race-enabled per-file coverage leaderboard (>=80% gate)
+make examples     # go generate + go vet + go test -race across all 5 showcase modules
+make fuzz         # fuzz YAML, OpenAPI upgrader/diff, and Go codegen
 ```
