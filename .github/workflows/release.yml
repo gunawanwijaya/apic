@@ -7,15 +7,59 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing git tag to publish (e.g. v0.3.1)"
+        description: "Existing git tag to publish (e.g. v0.5.0)"
         required: true
         type: string
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  ci-gate:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify tagged commit is on main and passed CI
+        run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
+          echo "Checking release gate for ${VERSION} (${RELEASE_SHA})"
+
+          # 1. Ensure the tagged commit is merged into main
+          git fetch origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${RELEASE_SHA}" origin/main; then
+            echo "::error::Commit ${RELEASE_SHA} (${VERSION}) is not on origin/main. Merge to main before releasing."
+            exit 1
+          fi
+
+          # 2. Ensure ci.yml has a completed successful run for this exact commit SHA
+          runs_json=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RELEASE_SHA}&per_page=20")
+
+          passed=$(echo "${runs_json}" | jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
+          if [ "${passed}" -gt 0 ]; then
+            echo "CI gate passed: found ${passed} successful ci.yml run(s) for ${RELEASE_SHA}."
+            exit 0
+          fi
+
+          in_prog=$(echo "${runs_json}" | jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "${in_prog}" -gt 0 ]; then
+            echo "::error::ci.yml is still running for ${RELEASE_SHA}. Wait for CI to pass on main, then re-run this release workflow."
+            exit 1
+          fi
+
+          echo "::error::No passing ci.yml workflow run found for commit ${RELEASE_SHA}. Ensure CI is green on main before tagging."
+          exit 1
+
   publish:
+    needs: ci-gate
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ inputs.tag || github.ref_name }}
@@ -30,13 +74,7 @@ jobs:
           go-version-file: "go.mod"
           cache: false
 
-      - name: Verify compiler and examples
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
-          make examples
-
-      - name: Cross-compile release archives & checksums
+      - name: Cross-compile release binaries, archives & checksums
         run: |
           mkdir -p dist
           targets=(
@@ -46,15 +84,20 @@ jobs:
             "darwin arm64"
             "windows amd64"
             "windows arm64"
+            "freebsd amd64"
           )
           for target in "${targets[@]}"; do
             read -r goos goarch <<<"$target"
             ext=""
             [ "$goos" = "windows" ] && ext=".exe"
+            raw_bin="apic_${VERSION#v}_${goos}_${goarch}${ext}"
             bin="apic${ext}"
+
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               go build -trimpath -ldflags="-s -w -X main.buildVersion=${VERSION}" \
-              -o "dist/${bin}" ./cmd/apic
+              -o "dist/${raw_bin}" ./cmd/apic
+
+            cp "dist/${raw_bin}" "dist/${bin}"
             if [ "$goos" = "windows" ]; then
               zip -j "dist/apic_${VERSION#v}_${goos}_${goarch}.zip" "dist/${bin}" LICENSE README.md
             else

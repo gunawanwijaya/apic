@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   test:
@@ -19,11 +20,52 @@ jobs:
       - name: Vet compiler packages
         run: go vet ./...
 
-      - name: Run offline parser and self-compiling SDK E2E suite
-        run: go test -race -count=1 -v ./...
+      - name: Enforce 450 LOC ceiling (devstats)
+        run: |
+          {
+            echo "### LOC Leaderboard"
+            echo '```text'
+            go run ./scripts/devstats loc -tests=false -warn-loc=450 -fail-on-warn -color=never
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run race tests & coverage gate (devstats)
+        run: |
+          {
+            echo "### Coverage Leaderboard"
+            echo '```text'
+            go run ./scripts/devstats cover -by=file -count=1 -tick=5s -warn-cover=80 -min-total=85 -color=never
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run short fuzz smoke checks
+        run: |
+          go test -run=^$ -fuzz=FuzzToJSON -fuzztime=3s ./internal/yaml
+          go test -run=^$ -fuzz=FuzzParseAndUpgrade -fuzztime=3s ./internal/openapi
+          go test -run=^$ -fuzz=FuzzDiff -fuzztime=3s ./internal/openapi
+          go test -run=^$ -fuzz=FuzzGenerate -fuzztime=3s ./internal/backend/golang
 
       - name: Verify offline REST example generation and tests
         run: make examples
 
-      - name: Build apic CLI binary
-        run: make build
+      - name: Build & smoke-test apic CLI binary
+        run: |
+          make build
+          ./bin/apic version
+          tmp=$(mktemp -d)
+          ./bin/apic upgrade -in examples/rest-openapi/openapi.json -out "$tmp/openapi.json"
+          ./bin/apic gen -in "$tmp/openapi.json" -out "$tmp/sdk_gen.go" -pkg smoke
+          ./bin/apic diff -fail-on-breaking examples/rest-openapi/openapi.json "$tmp/openapi.json"
+          rm -rf "$tmp"
+
+      - name: Verify cross-platform compilation (macOS & Windows)
+        run: |
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/apic
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/apic
+
+      - name: Upload Linux CI binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apic-linux-amd64
+          path: bin/apic
+          retention-days: 7
