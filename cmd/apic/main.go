@@ -5,14 +5,20 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/gunawanwijaya/apic/internal/backend/golang"
 	tgbot "github.com/gunawanwijaya/apic/internal/frontend/telegram/bot"
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
+
+// buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.3.0".
+var buildVersion = ""
 
 func main() {
 	if len(os.Args) < 2 {
@@ -30,6 +36,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "apic gen: %v\n", err)
 			os.Exit(1)
 		}
+	case "diff":
+		if err := runDiff(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "apic diff: %v\n", err)
+			os.Exit(1)
+		}
+	case "version", "-v", "--version":
+		info, ok := debug.ReadBuildInfo()
+		fmt.Println(formatVersion(info, ok))
 	default:
 		usage()
 		os.Exit(2)
@@ -81,27 +95,21 @@ func runGen(args []string) error {
 	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
 	in := fs.String("in", "openapi.json", "Input OpenAPI 3.1.0 JSON path")
 	out := fs.String("out", "apic_gen.go", "Output Go file path")
-	pkg := fs.String("pkg", "tgbot", "Target Go package name")
-	components := fs.String("components", "", "comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
+	pkg := fs.String("pkg", "sdk", "Target Go package name")
+	components := fs.String("components", "", "Comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	raw, err := os.ReadFile(*in)
+	doc, err := readSpec(*in)
 	if err != nil {
 		return err
 	}
-	var doc openapi.Document
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("parse %s: %w", *in, err)
-	}
 
-	compMap := make(map[string]bool)
-	for _, c := range strings.Split(*components, ",") {
-		if t := strings.TrimSpace(c); t != "" {
-			compMap[t] = true
-		}
+	compMap, err := parseComponents(*components)
+	if err != nil {
+		return err
 	}
 
 	var methodList []string
@@ -109,7 +117,7 @@ func runGen(args []string) error {
 		methodList = strings.Split(*methods, ",")
 	}
 
-	code, err := golang.Generate(&doc, golang.Options{
+	code, err := golang.Generate(doc, golang.Options{
 		Package:    *pkg,
 		Components: compMap,
 		Methods:    methodList,
@@ -129,10 +137,100 @@ func runGen(args []string) error {
 	return nil
 }
 
+func runDiff(args []string, w io.Writer) error {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Emit machine-readable JSON diff report")
+	failOnBreaking := fs.Bool("fail-on-breaking", false, "Exit non-zero if any breaking change is detected")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return fmt.Errorf("usage: apic diff [-json] [-fail-on-breaking] <old.json> <new.json>")
+	}
+
+	oldDoc, err := readSpec(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	newDoc, err := readSpec(fs.Arg(1))
+	if err != nil {
+		return err
+	}
+
+	rep := openapi.Diff(oldDoc, newDoc)
+	if *asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			return err
+		}
+	} else {
+		if _, err := io.WriteString(w, rep.String()); err != nil {
+			return err
+		}
+	}
+
+	if *failOnBreaking && rep.HasBreaking() {
+		return fmt.Errorf("detected %d breaking change(s)", rep.BreakingCount())
+	}
+	return nil
+}
+
+func readSpec(path string) (*openapi.Document, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc openapi.Document
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &doc, nil
+}
+
+func formatVersion(info *debug.BuildInfo, ok bool) string {
+	ver := buildVersion
+	goVer := runtime.Version()
+	var rev string
+	var dirty bool
+
+	if ok && info != nil {
+		if ver == "" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			ver = info.Main.Version
+		}
+		if info.GoVersion != "" {
+			goVer = info.GoVersion
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+				if len(rev) > 12 {
+					rev = rev[:12]
+				}
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+	}
+	if ver == "" {
+		ver = "dev"
+	}
+	if rev != "" {
+		if dirty {
+			rev += "-dirty"
+		}
+		return fmt.Sprintf("apic %s (%s, %s)", ver, rev, goVer)
+	}
+	return fmt.Sprintf("apic %s (%s)", ver, goVer)
+}
+
 func usage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  apic spec -format telegram/bot -in <url-or-dir> -out openapi.json
-  apic gen  -in openapi.json -out tgbot_gen.go -pkg tgbot -components types,client,server,webhook`)
+  apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json
+  apic gen     -in openapi.json -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list]
+  apic diff    [-json] [-fail-on-breaking] <old.json> <new.json>
+  apic version`)
 }
 
 func parseComponents(raw string) (map[string]bool, error) {
@@ -149,6 +247,8 @@ func parseComponents(raw string) (map[string]bool, error) {
 		case "":
 		case "client", "server", "webhook":
 			out[p] = true
+		case "none":
+			return nil, fmt.Errorf("cannot combine %q with other components", "none")
 		default:
 			return nil, fmt.Errorf("unknown component %q (valid: client, server, webhook, none)", p)
 		}
