@@ -1,0 +1,88 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to publish (e.g. v0.3.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Verify compiler and examples
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          make examples
+
+      - name: Cross-compile release archives & checksums
+        run: |
+          mkdir -p dist
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+            "windows amd64"
+            "windows arm64"
+          )
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<<"$target"
+            ext=""
+            [ "$goos" = "windows" ] && ext=".exe"
+            bin="apic${ext}"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="-s -w -X main.buildVersion=${VERSION}" \
+              -o "dist/${bin}" ./cmd/apic
+            if [ "$goos" = "windows" ]; then
+              zip -j "dist/apic_${VERSION#v}_${goos}_${goarch}.zip" "dist/${bin}" LICENSE README.md
+            else
+              tar -C dist -czf "dist/apic_${VERSION#v}_${goos}_${goarch}.tar.gz" "${bin}" -C .. LICENSE README.md
+            fi
+            rm -f "dist/${bin}"
+          done
+          (cd dist && sha256sum apic_* > checksums.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes_footer=$(printf '\n\n## Install / Upgrade\n\n```bash\ngo get -tool [github.com/%s/cmd/apic@%s](https://github.com/%s/cmd/apic@%s)\n# or global binary:\ngo install [github.com/%s/cmd/apic@%s](https://github.com/%s/cmd/apic@%s)\n```\n' \
+            "${GITHUB_REPOSITORY}" "${VERSION}" "${GITHUB_REPOSITORY}" "${VERSION}")
+
+          if gh release view "${VERSION}" >/dev/null 2>&1; then
+            gh release upload "${VERSION}" dist/* --clobber
+          else
+            gh release create "${VERSION}" dist/* \
+              --title "${VERSION}" \
+              --generate-notes \
+              --latest
+            existing_body=$(gh release view "${VERSION}" --json body -q .body)
+            printf '%s%s' "${existing_body}" "${notes_footer}" | gh release edit "${VERSION}" --notes-file -
+          fi
+
+      - name: Warm Go Module Proxy & Index GoDoc (pkg.go.dev)
+        run: |
+          GOPROXY=https://proxy.golang.org go list -m "github.com/${GITHUB_REPOSITORY}@${VERSION}"
+          curl -fsSL -X POST "https://pkg.go.dev/fetch/github.com/${GITHUB_REPOSITORY}@${VERSION}"
