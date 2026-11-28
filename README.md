@@ -1,4 +1,3 @@
-awk '{ sub(/^```/, sprintf("%c%c%c", 96, 96, 96)); print }' <<'EOF' > README.md
 # apic — Zero-Dependency API Spec & Go SDK Compiler
 
 [![CI](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml)
