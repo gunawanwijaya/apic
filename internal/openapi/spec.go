@@ -1,5 +1,7 @@
 package openapi
 
+import "strings"
+
 type Document struct {
 	OpenAPI      string               `json:"openapi"`
 	Info         Info                 `json:"info"`
@@ -39,8 +41,58 @@ type ServerVariable struct {
 	Description string `json:"description,omitempty"`
 }
 
+type MethodOp struct {
+	Method string
+	Op     *Operation
+}
+
 type PathItem struct {
-	Post *Operation `json:"post,omitempty"`
+	Parameters []Parameter `json:"parameters,omitempty"`
+	Get        *Operation  `json:"get,omitempty"`
+	Put        *Operation  `json:"put,omitempty"`
+	Post       *Operation  `json:"post,omitempty"`
+	Delete     *Operation  `json:"delete,omitempty"`
+	Patch      *Operation  `json:"patch,omitempty"`
+}
+
+// Operations returns all non-nil HTTP operations on the PathItem in canonical order.
+func (p *PathItem) Operations() []MethodOp {
+	if p == nil {
+		return nil
+	}
+	var out []MethodOp
+	for _, m := range []MethodOp{
+		{Method: "GET", Op: p.Get},
+		{Method: "POST", Op: p.Post},
+		{Method: "PUT", Op: p.Put},
+		{Method: "PATCH", Op: p.Patch},
+		{Method: "DELETE", Op: p.Delete},
+	} {
+		if m.Op != nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// EffectiveOperationID returns opID if non-empty, or synthesizes a deterministic ID from method + path.
+func EffectiveOperationID(method, path, opID string) string {
+	if opID != "" {
+		return opID
+	}
+	var parts []string
+	parts = append(parts, strings.ToLower(method))
+	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			parts = append(parts, "by", strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"))
+		} else {
+			parts = append(parts, seg)
+		}
+	}
+	return strings.Join(parts, "_")
 }
 
 type Operation struct {

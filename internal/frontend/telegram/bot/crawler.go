@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,22 +106,49 @@ func fetchRemote(ctx context.Context, seedURL string) (*Bundle, error) {
 		},
 	}
 
+	const maxAttempts = 5
 	get := func(path string) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
-		if err != nil {
-			return "", err
+		var lastErr error
+		backoff := 200 * time.Millisecond
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+			if err != nil {
+				return "", err
+			}
+			req.Header.Set("User-Agent", "apic/0.2 (+https://github.com/gunawanwijaya/apic)")
+			resp, err := client.Do(req)
+			if err == nil {
+				body, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && readErr == nil {
+					return string(body), nil
+				}
+				if readErr != nil {
+					lastErr = fmt.Errorf("GET %s: %w", path, readErr)
+				} else {
+					lastErr = fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+				}
+				if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
+					return "", lastErr
+				}
+				if ra, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && ra > 0 {
+					backoff = max(backoff, time.Duration(ra)*time.Second)
+				}
+			} else {
+				lastErr = fmt.Errorf("GET %s: %w", path, err)
+			}
+
+			if attempt == maxAttempts {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(backoff):
+				backoff *= 2
+			}
 		}
-		req.Header.Set("User-Agent", "apic/0.1 (+https://github.com/gunawanwijaya/apic)")
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
-		}
-		body, err := io.ReadAll(resp.Body)
-		return string(body), err
+		return "", lastErr
 	}
 
 	b := &Bundle{
@@ -166,7 +194,7 @@ func fetchRemote(ctx context.Context, seedURL string) (*Bundle, error) {
 		return nil, fmt.Errorf("zero Bot API shard links discovered from %s", base)
 	}
 
-	// 2. Transitive BFS fetch using bounded 16-goroutine worker pool
+	// 2. Transitive BFS fetch using bounded 10-goroutine worker pool
 	var mu sync.Mutex
 	for len(queue) > 0 {
 		batch := queue
@@ -180,7 +208,7 @@ func fetchRemote(ctx context.Context, seedURL string) (*Bundle, error) {
 
 		var wg sync.WaitGroup
 		var firstErr error
-		workers := 16
+		workers := 10
 		if len(batch) < workers {
 			workers = len(batch)
 		}

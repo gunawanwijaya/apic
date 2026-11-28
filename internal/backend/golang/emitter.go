@@ -3,6 +3,7 @@ package golang
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gunawanwijaya/apic/internal/openapi"
@@ -112,26 +113,79 @@ type inlineBranchView struct {
 	PrefixCond string
 }
 
+type paramView struct {
+	WireName   string
+	GoName     string
+	ScalarType string
+	GoType     string
+	Required   bool
+	IsSlice    bool
+}
+
+func (p paramView) FormatValue(expr string) string {
+	switch p.ScalarType {
+	case "int64":
+		return fmt.Sprintf("strconv.FormatInt(%s, 10)", expr)
+	case "float64":
+		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", expr)
+	case "bool":
+		return fmt.Sprintf("strconv.FormatBool(%s)", expr)
+	default:
+		return expr
+	}
+}
+
+func (p paramView) FormatPathValue(expr string) string {
+	if p.ScalarType == "string" {
+		return fmt.Sprintf("url.PathEscape(%s)", expr)
+	}
+	return p.FormatValue(expr)
+}
+
+func (p paramView) ParseHelper() string {
+	switch p.ScalarType {
+	case "int64":
+		return "_apic.parseInt64"
+	case "float64":
+		return "_apic.parseFloat64"
+	case "bool":
+		return "_apic.parseBool"
+	default:
+		return ""
+	}
+}
+
 type methodView struct {
+	HTTPMethod       string
 	Path             string
 	OperationID      string
 	GoName           string
 	Doc              string
+	SuccessStatus    int
+	HasBody          bool
+	PathParams       []paramView
+	QueryParams      []paramView
+	HeaderParams     []paramView
 	RequestType      string
 	RequestFields    []fieldView
 	ResponseType     string
 	ResponseGoType   string
 	ResponseEmbedded bool
+	ResponseEmpty    bool
 }
 
 type emitter struct {
-	doc          *openapi.Document
-	opts         Options
-	inlineByKey  map[string]*inlineUnionView
-	inlineOrder  []*inlineUnionView
-	usedNames    map[string]bool
-	reqValueRefs map[string]map[string]bool
-	usesRawJSON  bool
+	doc           *openapi.Document
+	opts          Options
+	inlineByKey   map[string]*inlineUnionView
+	inlineOrder   []*inlineUnionView
+	usedNames     map[string]bool
+	reqValueRefs  map[string]map[string]bool
+	usesRawJSON   bool
+	needsNetURL   bool
+	hasIntParam   bool
+	hasFloatParam bool
+	hasBoolParam  bool
 }
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {
@@ -474,37 +528,207 @@ func (e *emitter) buildOverlapCases(variants []string) []overlapCase {
 
 func (e *emitter) buildMethods() []methodView {
 	var methods []methodView
+	usedMethodNames := make(map[string]int)
+
 	for _, path := range sortedKeys(e.doc.Paths) {
-		op := e.doc.Paths[path].Post
-		if op == nil {
+		item := e.doc.Paths[path]
+		if item == nil {
 			continue
 		}
-		goName := toExportedMethod(op.OperationID)
-		reqName := goName + "Request"
-		respName := goName + "Response"
+		for _, mo := range item.Operations() {
+			op := mo.Op
+			opID := openapi.EffectiveOperationID(mo.Method, path, op.OperationID)
+			goName := uniqueFieldName(toExportedMethod(opID), usedMethodNames)
+			reqName := e.uniqueTypeName(goName + "Request")
+			respName := e.uniqueTypeName(goName + "Response")
 
-		var reqFields []fieldView
-		if op.RequestBody != nil && op.RequestBody.Content["application/json"] != nil {
-			if s := op.RequestBody.Content["application/json"].Schema; s != nil && len(s.Properties) > 0 {
-				reqFields = e.buildStructView(reqName, s, false).Fields
+			seenFields := make(map[string]int)
+			var reqFields []fieldView
+			var pathParams, queryParams, headerParams []paramView
+
+			for _, p := range mergeParameters(item.Parameters, op.Parameters) {
+				pv, fv, ok := e.buildParamView(p, seenFields)
+				if !ok {
+					continue
+				}
+				reqFields = append(reqFields, fv)
+				switch p.In {
+				case "path":
+					pathParams = append(pathParams, pv)
+					if pv.ScalarType == "string" {
+						e.needsNetURL = true
+					}
+				case "query":
+					queryParams = append(queryParams, pv)
+					e.needsNetURL = true
+				case "header":
+					headerParams = append(headerParams, pv)
+				}
+				switch pv.ScalarType {
+				case "int64":
+					e.hasIntParam = true
+				case "float64":
+					e.hasFloatParam = true
+				case "bool":
+					e.hasBoolParam = true
+				}
 			}
-		}
 
-		retSchema := e.responseSchema(op)
-		respGoType, embedded := e.responseGoType(retSchema)
-		methods = append(methods, methodView{
-			Path:             path,
-			OperationID:      op.OperationID,
-			GoName:           goName,
-			Doc:              cleanDoc(op.Summary),
-			RequestType:      reqName,
-			RequestFields:    reqFields,
-			ResponseType:     respName,
-			ResponseGoType:   respGoType,
-			ResponseEmbedded: embedded,
-		})
+			hasBody := false
+			if bodySchema := e.requestBodySchema(op); bodySchema != nil {
+				hasBody = true
+				reqFields = append(reqFields, e.buildBodyFields(reqName, bodySchema, seenFields)...)
+			}
+
+			statusCode, retSchema := e.resolveResponse(op)
+			respEmpty := e.doc.XEnvelope == nil && (statusCode == 204 || retSchema == nil)
+			var respGoType string
+			var embedded bool
+			if !respEmpty {
+				respGoType, embedded = e.responseGoType(retSchema)
+			}
+
+			methods = append(methods, methodView{
+				HTTPMethod:       mo.Method,
+				Path:             path,
+				OperationID:      opID,
+				GoName:           goName,
+				Doc:              cleanDoc(op.Summary),
+				SuccessStatus:    statusCode,
+				HasBody:          hasBody,
+				PathParams:       pathParams,
+				QueryParams:      queryParams,
+				HeaderParams:     headerParams,
+				RequestType:      reqName,
+				RequestFields:    reqFields,
+				ResponseType:     respName,
+				ResponseGoType:   respGoType,
+				ResponseEmbedded: embedded,
+				ResponseEmpty:    respEmpty,
+			})
+		}
 	}
 	return methods
+}
+
+func mergeParameters(pathParams, opParams []openapi.Parameter) []openapi.Parameter {
+	if len(pathParams) == 0 && len(opParams) == 0 {
+		return nil
+	}
+	out := make([]openapi.Parameter, 0, len(pathParams)+len(opParams))
+	idxByKey := make(map[string]int, len(pathParams)+len(opParams))
+	for _, p := range pathParams {
+		key := p.In + ":" + strings.ToLower(p.Name)
+		idxByKey[key] = len(out)
+		out = append(out, p)
+	}
+	for _, p := range opParams {
+		key := p.In + ":" + strings.ToLower(p.Name)
+		if idx, exists := idxByKey[key]; exists {
+			out[idx] = p
+		} else {
+			idxByKey[key] = len(out)
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int) (paramView, fieldView, bool) {
+	if p.In != "path" && p.In != "query" && p.In != "header" {
+		return paramView{}, fieldView{}, false
+	}
+	s := p.Schema
+	if s != nil && s.Ref != "" && e.doc.Components != nil {
+		if target := e.doc.Components.Schemas[refName(s.Ref)]; target != nil {
+			s = target
+		}
+	}
+	isSlice := s != nil && s.Type == "array"
+	elem := s
+	if isSlice {
+		elem = s.Items
+		if elem != nil && elem.Ref != "" && e.doc.Components != nil {
+			if target := e.doc.Components.Schemas[refName(elem.Ref)]; target != nil {
+				elem = target
+			}
+		}
+	}
+	scalar := "string"
+	if elem != nil {
+		switch elem.Type {
+		case "integer":
+			scalar = "int64"
+		case "number":
+			scalar = "float64"
+		case "boolean":
+			scalar = "bool"
+		}
+	}
+
+	req := p.Required || p.In == "path"
+	goType := scalar
+	switch {
+	case isSlice:
+		goType = "[]" + scalar
+	case !req:
+		goType = "*" + scalar
+	}
+
+	goName := uniqueFieldName(toExportedIdent(p.Name), seenFields)
+	pv := paramView{
+		WireName:   p.Name,
+		GoName:     goName,
+		ScalarType: scalar,
+		GoType:     goType,
+		Required:   req,
+		IsSlice:    isSlice,
+	}
+	fv := fieldView{
+		Name:    goName,
+		Type:    goType,
+		JSONTag: "-",
+	}
+	return pv, fv, true
+}
+
+func (e *emitter) requestBodySchema(op *openapi.Operation) *openapi.Schema {
+	if op.RequestBody == nil {
+		return nil
+	}
+	for _, ct := range []string{"application/json", "multipart/form-data"} {
+		if mt := op.RequestBody.Content[ct]; mt != nil && mt.Schema != nil {
+			if mt.Schema.Ref != "" && e.doc.Components != nil {
+				if target := e.doc.Components.Schemas[refName(mt.Schema.Ref)]; target != nil {
+					return target
+				}
+			}
+			return mt.Schema
+		}
+	}
+	return nil
+}
+
+func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields map[string]int) []fieldView {
+	if len(s.Properties) == 0 {
+		return nil
+	}
+	reqSet := toSet(s.Required)
+	var fields []fieldView
+	for _, propName := range orderedKeys(s) {
+		prop := s.Properties[propName]
+		req := reqSet[propName]
+		tag := propName
+		if !req {
+			tag += ",omitzero"
+		}
+		fields = append(fields, fieldView{
+			Name:    uniqueFieldName(toExportedIdent(propName), seenFields),
+			Type:    e.fieldGoType(reqName, propName, prop, req, false),
+			JSONTag: tag,
+		})
+	}
+	return fields
 }
 
 func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
@@ -523,18 +747,30 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 	}
 }
 
-func (e *emitter) responseSchema(op *openapi.Operation) *openapi.Schema {
-	resp := op.Responses["200"]
-	if resp == nil {
+func (e *emitter) resolveResponse(op *openapi.Operation) (int, *openapi.Schema) {
+	extract := func(r *openapi.Response) *openapi.Schema {
+		if r.XUnwrapped != nil {
+			return r.XUnwrapped
+		}
+		if mt := r.Content["application/json"]; mt != nil {
+			return mt.Schema
+		}
 		return nil
 	}
-	if resp.XUnwrapped != nil {
-		return resp.XUnwrapped
+	for _, codeStr := range []string{"200", "201", "202", "204"} {
+		if r := op.Responses[codeStr]; r != nil {
+			code, _ := strconv.Atoi(codeStr)
+			return code, extract(r)
+		}
 	}
-	if mt := resp.Content["application/json"]; mt != nil {
-		return mt.Schema
+	for _, codeStr := range sortedKeys(op.Responses) {
+		if len(codeStr) == 3 && codeStr[0] == '2' {
+			if code, err := strconv.Atoi(codeStr); err == nil {
+				return code, extract(op.Responses[codeStr])
+			}
+		}
 	}
-	return nil
+	return 200, nil
 }
 
 func (e *emitter) buildRequiredStructGraph() {

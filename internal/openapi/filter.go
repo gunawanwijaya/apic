@@ -6,111 +6,200 @@ import (
 	"strings"
 )
 
-// Filter restricts doc to the requested operationIds and tree-shakes unreachable schemas.
-func Filter(doc *Document, methods []string, keepWebhooks bool) (*Document, error) {
-	if len(methods) == 0 {
-		return doc, nil
+// Filter returns a shallow-cloned Document pruned to the requested operationIds
+// (or all operations if methods is empty) and reachable component schemas.
+func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, error) {
+	if doc == nil {
+		return nil, nil
+	}
+	if len(methods) == 0 && len(doc.Paths) == 0 && len(doc.Webhooks) == 0 {
+		cp := *doc
+		return &cp, nil
 	}
 
-	byLower := make(map[string]string, len(doc.Paths))
-	for path, item := range doc.Paths {
-		if item.Post != nil {
-			byLower[strings.ToLower(item.Post.OperationID)] = path
-		}
-	}
-
-	keptPaths := make(map[string]*PathItem, len(methods))
-	var unknown []string
-	for _, raw := range methods {
-		m := strings.TrimSpace(raw)
-		if m == "" {
-			continue
-		}
-		path, ok := byLower[strings.ToLower(m)]
-		if !ok {
-			unknown = append(unknown, m)
-			continue
-		}
-		keptPaths[path] = doc.Paths[path]
-	}
-	if len(unknown) > 0 {
-		sort.Strings(unknown)
-		return nil, fmt.Errorf("unknown method(s): %s", strings.Join(unknown, ", "))
-	}
-
-	keepSchemas := make(map[string]bool)
-	var markSchema func(s *Schema)
-	markName := func(name string) {
-		if name == "" || keepSchemas[name] || doc.Components == nil {
-			return
-		}
-		target := doc.Components.Schemas[name]
-		if target == nil {
-			return
-		}
-		keepSchemas[name] = true
-		markSchema(target)
-	}
-	markSchema = func(s *Schema) {
-		if s == nil {
-			return
-		}
-		if s.Ref != "" {
-			markName(strings.TrimPrefix(s.Ref, "#/components/schemas/"))
-		}
-		markSchema(s.Items)
-		for _, sub := range s.OneOf {
-			markSchema(sub)
-		}
-		for _, prop := range s.Properties {
-			markSchema(prop)
-		}
-	}
-
-	// for name, s := range doc.Components.Schemas {
-	// 	if s.XKind == "file" {
-	// 		markName(name)
-	// 	}
-	// }
-	if doc.XEnvelope != nil && doc.XEnvelope.ParametersSchema != "" {
-		markName(doc.XEnvelope.ParametersSchema)
-	}
-	if keepWebhooks {
-		for _, item := range doc.Webhooks {
-			if item.Post != nil && item.Post.RequestBody != nil {
-				for _, mt := range item.Post.RequestBody.Content {
-					markSchema(mt.Schema)
-				}
-			}
-		}
-	}
-	for _, item := range keptPaths {
-		op := item.Post
-		if op == nil {
-			continue
-		}
-		if op.RequestBody != nil {
-			for _, mt := range op.RequestBody.Content {
-				markSchema(mt.Schema)
-			}
-		}
-		for _, resp := range op.Responses {
-			markSchema(resp.XUnwrapped)
-			for _, mt := range resp.Content {
-				markSchema(mt.Schema)
-			}
-		}
-	}
-
-	filteredSchemas := make(map[string]*Schema, len(keepSchemas))
-	if doc.Components != nil {
-		for name := range keepSchemas {
-			filteredSchemas[name] = doc.Components.Schemas[name]
+	allow := make(map[string]string, len(methods)) // lower -> original
+	matched := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		if t := strings.TrimSpace(m); t != "" {
+			allow[strings.ToLower(t)] = t
 		}
 	}
 
 	out := *doc
-	out.Paths = keptPaths
-	out.Components = &Components{Schemas: filteredSchemas}
+	if len(doc.Paths) > 0 {
+		out.Paths = make(map[string]*PathItem, len(doc.Paths))
+		for path, item := range doc.Paths {
+			if item == nil {
+				continue
+			}
+			filteredItem := filterPathItem(path, item, allow, matched)
+			if filteredItem != nil {
+				out.Paths[path] = filteredItem
+			}
+		}
+	}
+
+	if len(allow) > 0 {
+		var missing []string
+		for k, orig := range allow {
+			if !matched[k] {
+				missing = append(missing, orig)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			return nil, fmt.Errorf("unknown method(s) in filter: %s", strings.Join(missing, ", "))
+		}
+	}
+
+	if !includeWebhooks {
+		out.Webhooks = nil
+	}
+
+	if doc.Components == nil || len(doc.Components.Schemas) == 0 {
+		return &out, nil
+	}
+
+	reachable := make(map[string]bool)
+	var visitSchema func(s *Schema)
+	visitSchema = func(s *Schema) {
+		if s == nil {
+			return
+		}
+		if s.Ref != "" {
+			name := strings.TrimPrefix(s.Ref, "#/components/schemas/")
+			if !reachable[name] {
+				reachable[name] = true
+				visitSchema(doc.Components.Schemas[name])
+			}
+		}
+		if s.Discriminator != nil {
+			for _, ref := range s.Discriminator.Mapping {
+				name := strings.TrimPrefix(ref, "#/components/schemas/")
+				if !reachable[name] {
+					reachable[name] = true
+					visitSchema(doc.Components.Schemas[name])
+				}
+			}
+		}
+		visitSchema(s.Items)
+		for _, sub := range s.OneOf {
+			visitSchema(sub)
+		}
+		for _, prop := range s.Properties {
+			visitSchema(prop)
+		}
+	}
+
+	visitOp := func(op *Operation) {
+		if op == nil {
+			return
+		}
+		for _, p := range op.Parameters {
+			visitSchema(p.Schema)
+		}
+		if op.RequestBody != nil {
+			for _, mt := range op.RequestBody.Content {
+				if mt != nil {
+					visitSchema(mt.Schema)
+				}
+			}
+		}
+		for _, resp := range op.Responses {
+			if resp == nil {
+				continue
+			}
+			visitSchema(resp.XUnwrapped)
+			for _, mt := range resp.Content {
+				if mt != nil {
+					visitSchema(mt.Schema)
+				}
+			}
+		}
+	}
+
+	for _, item := range out.Paths {
+		for _, p := range item.Parameters {
+			visitSchema(p.Schema)
+		}
+		for _, mo := range item.Operations() {
+			visitOp(mo.Op)
+		}
+	}
+	for _, item := range out.Webhooks {
+		if item == nil {
+			continue
+		}
+		for _, p := range item.Parameters {
+			visitSchema(p.Schema)
+		}
+		for _, mo := range item.Operations() {
+			visitOp(mo.Op)
+		}
+	}
+	if out.XEnvelope != nil && out.XEnvelope.ParametersSchema != "" {
+		if ps := doc.Components.Schemas[out.XEnvelope.ParametersSchema]; ps != nil {
+			reachable[out.XEnvelope.ParametersSchema] = true
+			visitSchema(ps)
+		}
+	}
+
+	keptSchemas := make(map[string]*Schema, len(reachable))
+	for name := range reachable {
+		if s := doc.Components.Schemas[name]; s != nil {
+			keptSchemas[name] = s
+		}
+	}
+	out.Components = &Components{Schemas: keptSchemas}
 	return &out, nil
+}
+
+func filterPathItem(path string, item *PathItem, allow map[string]string, matched map[string]bool) *PathItem {
+	if len(allow) == 0 {
+		if len(item.Operations()) == 0 {
+			return nil
+		}
+		cp := *item
+		return &cp
+	}
+
+	singleOp := len(item.Operations()) == 1
+	keepOp := func(method string, op *Operation) *Operation {
+		if op == nil {
+			return nil
+		}
+		candidates := []string{
+			strings.ToLower(EffectiveOperationID(method, path, op.OperationID)),
+		}
+		if op.OperationID != "" {
+			candidates = append(candidates, strings.ToLower(op.OperationID))
+		}
+		if singleOp {
+			candidates = append(candidates, strings.ToLower(strings.TrimPrefix(path, "/")))
+		}
+		var ok bool
+		for _, c := range candidates {
+			if _, exists := allow[c]; exists {
+				matched[c] = true
+				ok = true
+			}
+		}
+		if ok {
+			return op
+		}
+		return nil
+	}
+
+	cp := &PathItem{
+		Get:    keepOp("GET", item.Get),
+		Put:    keepOp("PUT", item.Put),
+		Post:   keepOp("POST", item.Post),
+		Delete: keepOp("DELETE", item.Delete),
+		Patch:  keepOp("PATCH", item.Patch),
+	}
+	if len(cp.Operations()) == 0 {
+		return nil
+	}
+	cp.Parameters = item.Parameters
+	return cp
 }

@@ -458,7 +458,10 @@ type {{ .RequestType }} struct {
 {{- end }}
 }
 
-{{- if .ResponseEmbedded }}
+{{- if .ResponseEmpty }}
+type {{ .ResponseType }} struct {
+}
+{{- else if .ResponseEmbedded }}
 type {{ .ResponseType }} struct {
 	{{ .ResponseGoType }}
 }

@@ -15,8 +15,11 @@ func (t ServerVarTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		r.URL.Host = strings.ReplaceAll(r.URL.Host, tok, v)
 		r.Host = strings.ReplaceAll(r.Host, tok, v)
 		r.URL.Path = strings.ReplaceAll(r.URL.Path, tok, v)
+		if r.URL.RawPath != "" {
+			r.URL.RawPath = strings.ReplaceAll(r.URL.RawPath, tok, v)
+			r.URL.RawPath = strings.ReplaceAll(r.URL.RawPath, "%7B"+k+"%7D", v)
+		}
 	}
-	r.URL.RawPath = ""
 	base := t.Base
 	if base == nil {
 		base = http.DefaultTransport
@@ -42,14 +45,14 @@ func NewClient(hc *http.Client) *Client {
 	}
 }
 
-func (_apicRuntime) newRequest(ctx context.Context, c *Client, path string, payload any) (*http.Request, error) {
+func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path string, hdrs http.Header, payload any) (*http.Request, error) {
 	base := strings.TrimRight(c.BaseURL, "/")
 	if base == "" {
 		base = {{ printf "%q" .ServerSpec.DefaultBaseURL }}
 	}
 	body, contentType, err := _apic.encodeClientPayload(payload)
 	if err != nil {
-		return nil, fmt.Errorf("encode %s: %w", path, err)
+		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
 	}
 	rawURL := base + path
 	var templatedHost string
@@ -63,13 +66,18 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, path string, payl
 			}
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, body)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}
 	if templatedHost != "" {
 		req.URL.Host = templatedHost
 		req.Host = templatedHost
+	}
+	for k, vv := range hdrs {
+		for _, v := range vv {
+			req.Header.Add(k, v)
+		}
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -90,14 +98,8 @@ func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 	}
 	if !env.OK {
 		return nil, &APIError{
-{{- if .Envelope.ErrorCodeField }}
 			ErrorCode:   env.ErrorCode,
-{{- else }}
-			ErrorCode:   resp.StatusCode,
-{{- end }}
-{{- if .Envelope.DescriptionField }}
 			Description: env.Description,
-{{- end }}
 {{- if .Envelope.ParametersType }}
 			Parameters:  env.Parameters,
 {{- end }}
@@ -106,14 +108,31 @@ func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 	return env.Result, nil
 {{- else }}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{ErrorCode: resp.StatusCode, Description: strings.TrimSpace(string(rawResp))}
+		var apiErr APIError
+		if len(bytes.TrimSpace(rawResp)) > 0 {
+			_ = json.Unmarshal(rawResp, &apiErr)
+		}
+		if apiErr.ErrorCode == 0 {
+			apiErr.ErrorCode = resp.StatusCode
+		}
+		if apiErr.Description == "" {
+			if msg := strings.TrimSpace(string(rawResp)); msg != "" {
+				apiErr.Description = msg
+			} else {
+				apiErr.Description = http.StatusText(resp.StatusCode)
+			}
+		}
+		return nil, &apiErr
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
 	}
 	return rawResp, nil
 {{- end }}
 }
 
-func (_apicRuntime) call(ctx context.Context, c *Client, path string, req, dst any) error {
-	httpReq, err := _apic.newRequest(ctx, c, path, req)
+func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any) error {
+	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return err
 	}
@@ -129,7 +148,7 @@ func (_apicRuntime) call(ctx context.Context, c *Client, path string, req, dst a
 	if err != nil {
 		return err
 	}
-	if len(bytes.TrimSpace(raw)) > 0 {
+	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
 		return json.Unmarshal(raw, dst)
 	}
 	return nil
@@ -407,15 +426,50 @@ func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
 // {{ .GoName }}: {{ .Doc }}
 {{- end }}
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error) {
-{{- if .ResponseEmbedded }}
 	var out {{ .ResponseType }}
-	err := _apic.call(ctx, c, {{ printf "%q" .Path }}, req, &out)
-	return out, err
-{{- else }}
-	var res {{ .ResponseGoType }}
-	err := _apic.call(ctx, c, {{ printf "%q" .Path }}, req, &res)
-	return {{ .ResponseType }}{Result: res}, err
+{{- if or .PathParams .QueryParams }}
+	reqPath := {{ printf "%q" .Path }}
+{{- range .PathParams }}
+	reqPath = strings.ReplaceAll(reqPath, {{ printf "%q" (printf "{%s}" .WireName) }}, {{ .FormatPathValue (printf "req.%s" .GoName) }})
 {{- end }}
+{{- if .QueryParams }}
+	q := make(url.Values)
+{{- range .QueryParams }}
+{{- if .IsSlice }}
+	for _, item := range req.{{ .GoName }} {
+		q.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
+	}
+{{- else if .Required }}
+	q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else }}
+	if req.{{ .GoName }} != nil {
+		q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
+	}
+{{- end }}
+{{- end }}
+	if len(q) > 0 {
+		reqPath += "?" + q.Encode()
+	}
+{{- end }}
+{{- end }}
+{{- if .HeaderParams }}
+	hdrs := make(http.Header)
+{{- range .HeaderParams }}
+{{- if .IsSlice }}
+	for _, item := range req.{{ .GoName }} {
+		hdrs.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
+	}
+{{- else if .Required }}
+	hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else }}
+	if req.{{ .GoName }} != nil {
+		hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
+	}
+{{- end }}
+{{- end }}
+{{- end }}
+err := _apic.call(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}, {{ if .ResponseEmpty }}nil{{ else if .ResponseEmbedded }}&out{{ else }}&out.Result{{ end }})
+	return out, err
 }
 
 {{ end -}}

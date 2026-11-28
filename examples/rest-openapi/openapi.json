@@ -1,19 +1,107 @@
 {
   "openapi": "3.1.0",
-  "info": { "title": "Tasks API", "version": "1.0.0" },
-  "servers": [{ "url": "https://api.tasks.local/v1" }],
+  "info": {
+    "title": "Tasks API",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080"
+    }
+  ],
   "paths": {
     "/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "summary": "List tasks with optional filtering.",
+        "parameters": [
+          {
+            "name": "done",
+            "in": "query",
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "format": "int64" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Task" }
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "operationId": "createTask",
         "summary": "Create a new task.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateTaskInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created task",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tasks/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string" }
+        }
+      ],
+      "get": {
+        "operationId": "getTask",
+        "summary": "Fetch a single task by ID.",
+        "responses": {
+          "200": {
+            "description": "Task found",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateTask",
+        "summary": "Update task fields.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["title"],
                 "properties": {
                   "title": { "type": "string" },
                   "done": { "type": "boolean" }
@@ -24,7 +112,7 @@
         },
         "responses": {
           "200": {
-            "description": "Created task",
+            "description": "Updated task",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Task" }
@@ -32,28 +120,53 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteTask",
+        "summary": "Delete a task.",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        }
       }
     }
   },
   "webhooks": {
-    "taskCompleted": {
+    "taskUpdated": {
       "post": {
-        "operationId": "onTaskCompleted",
+        "operationId": "onTaskUpdated",
         "parameters": [
-          { "name": "X-Webhook-Secret", "in": "header", "schema": { "type": "string" } }
+          {
+            "name": "X-Webhook-Secret",
+            "in": "header",
+            "schema": { "type": "string" }
+          }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": { "$ref": "#/components/schemas/Task" }
             }
           }
+        },
+        "responses": {
+          "200": { "description": "OK" }
         }
       }
     }
   },
   "components": {
     "schemas": {
+      "CreateTaskInput": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string" },
+          "done": { "type": "boolean" }
+        }
+      },
       "Task": {
         "type": "object",
         "required": ["id", "title", "done"],
