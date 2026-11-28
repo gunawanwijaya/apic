@@ -21,6 +21,7 @@ type Document struct {
 	Paths        map[string]*PathItem  `json:"paths,omitempty"`
 	Webhooks     map[string]*PathItem  `json:"webhooks,omitempty"`
 	Components   *Components           `json:"components,omitempty"`
+	Defs         map[string]*Schema    `json:"$defs,omitempty"`
 	XEnvelope    *Envelope             `json:"x-apic-envelope,omitempty"`
 	XSourceSHA   string                `json:"x-apic-source-sha256,omitempty"`
 	XReleaseDate string                `json:"x-apic-release-date,omitempty"`
@@ -72,6 +73,7 @@ type MethodOp struct {
 }
 
 type PathItem struct {
+	Ref                  string                `json:"$ref,omitempty"`
 	Summary              string                `json:"summary,omitempty"`
 	Description          string                `json:"description,omitempty"`
 	Parameters           []Parameter           `json:"parameters,omitempty"`
@@ -154,8 +156,9 @@ type Operation struct {
 }
 
 type Parameter struct {
-	Name        string                `json:"name"`
-	In          string                `json:"in"` // "path", "query", "header", "cookie", "querystring"
+	Ref         string                `json:"$ref,omitempty"`
+	Name        string                `json:"name,omitempty"`
+	In          string                `json:"in,omitempty"` // "path", "query", "header", "cookie", "querystring"
 	Required    bool                  `json:"required,omitempty"`
 	Deprecated  bool                  `json:"deprecated,omitempty"`
 	Style       string                `json:"style,omitempty"`
@@ -165,15 +168,29 @@ type Parameter struct {
 	Content     map[string]*MediaType `json:"content,omitempty"`
 }
 
-type RequestBody struct {
+type Header struct {
+	Ref         string                `json:"$ref,omitempty"`
 	Description string                `json:"description,omitempty"`
 	Required    bool                  `json:"required,omitempty"`
-	Content     map[string]*MediaType `json:"content"`
+	Deprecated  bool                  `json:"deprecated,omitempty"`
+	Style       string                `json:"style,omitempty"`
+	Explode     *bool                 `json:"explode,omitempty"`
+	Schema      *Schema               `json:"schema,omitempty"`
+	Content     map[string]*MediaType `json:"content,omitempty"`
+}
+
+type RequestBody struct {
+	Ref         string                `json:"$ref,omitempty"`
+	Description string                `json:"description,omitempty"`
+	Required    bool                  `json:"required,omitempty"`
+	Content     map[string]*MediaType `json:"content,omitempty"`
 }
 
 type Response struct {
+	Ref         string                `json:"$ref,omitempty"`
 	Summary     string                `json:"summary,omitempty"`
 	Description string                `json:"description,omitempty"`
+	Headers     map[string]*Header    `json:"headers,omitempty"`
 	Content     map[string]*MediaType `json:"content,omitempty"`
 	XUnwrapped  *Schema               `json:"x-apic-result,omitempty"`
 }
@@ -186,6 +203,11 @@ type MediaType struct {
 
 type Components struct {
 	Schemas         map[string]*Schema         `json:"schemas,omitempty"`
+	Parameters      map[string]*Parameter      `json:"parameters,omitempty"`
+	RequestBodies   map[string]*RequestBody    `json:"requestBodies,omitempty"`
+	Responses       map[string]*Response       `json:"responses,omitempty"`
+	Headers         map[string]*Header         `json:"headers,omitempty"`
+	PathItems       map[string]*PathItem       `json:"pathItems,omitempty"`
 	SecuritySchemes map[string]*SecurityScheme `json:"securitySchemes,omitempty"`
 	MediaTypes      map[string]*MediaType      `json:"mediaTypes,omitempty"`
 }
@@ -222,6 +244,7 @@ type Schema struct {
 	OneOf                []*Schema          `json:"oneOf,omitempty"`
 	AnyOf                []*Schema          `json:"anyOf,omitempty"`
 	Discriminator        *Discriminator     `json:"discriminator,omitempty"`
+	Defs                 map[string]*Schema `json:"$defs,omitempty"`
 	Properties           map[string]*Schema `json:"properties,omitempty"`
 	PropertyOrder        []string           `json:"x-apic-property-order,omitempty"`
 	Required             []string           `json:"required,omitempty"`
@@ -296,12 +319,25 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 	type alias Schema
 	var aux struct {
 		alias
-		RawType json.RawMessage `json:"type"`
+		RawType       json.RawMessage `json:"type"`
+		RawProperties json.RawMessage `json:"properties"`
 	}
 	if err := json.Unmarshal(trimmed, &aux); err != nil {
 		return err
 	}
 	*s = Schema(aux.alias)
+
+	rawProps := bytes.TrimSpace(aux.RawProperties)
+	if len(rawProps) > 0 && !bytes.Equal(rawProps, []byte("null")) {
+		if err := json.Unmarshal(rawProps, &s.Properties); err != nil {
+			return err
+		}
+		if len(s.PropertyOrder) == 0 && len(s.Properties) > 0 {
+			if order := extractJSONObjectKeyOrder(rawProps); len(order) > 0 {
+				s.PropertyOrder = order
+			}
+		}
+	}
 
 	rawT := bytes.TrimSpace(aux.RawType)
 	if len(rawT) == 0 || bytes.Equal(rawT, []byte("null")) {
@@ -333,6 +369,40 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// extractJSONObjectKeyOrder scans the top-level keys of a JSON object in exact declaration order.
+func extractJSONObjectKeyOrder(raw json.RawMessage) []string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil
+	}
+	var keys []string
+	seen := make(map[string]bool)
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return keys
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return keys
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return keys
+		}
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 type Discriminator struct {

@@ -14,7 +14,7 @@ type UpgradeOptions struct {
 }
 
 // ParseAndUpgrade upgrades any Swagger 2.0, OpenAPI 3.0.x, 3.1.x, or 3.2.x JSON payload
-// into a normalized OpenAPI Document.
+// into a normalized, component-resolved OpenAPI Document.
 func ParseAndUpgrade(raw []byte, opts UpgradeOptions) (*Document, error) {
 	upgraded, err := UpgradeBytes(raw, opts)
 	if err != nil {
@@ -22,6 +22,9 @@ func ParseAndUpgrade(raw []byte, opts UpgradeOptions) (*Document, error) {
 	}
 	var doc Document
 	if err := json.Unmarshal(upgraded, &doc); err != nil {
+		return nil, err
+	}
+	if err := Resolve(&doc); err != nil {
 		return nil, err
 	}
 	return &doc, nil
@@ -64,10 +67,8 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 		return nil, err
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var rootAny any
-	if err := dec.Decode(&rootAny); err != nil {
+	rootAny, err := decodePreservingPropertyOrder(raw)
+	if err != nil {
 		return nil, fmt.Errorf("decode spec JSON: %w", err)
 	}
 	root, ok := rootAny.(map[string]any)
@@ -107,6 +108,100 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 		return nil, err
 	}
 	return append(out, '\n'), nil
+}
+
+// decodePreservingPropertyOrder parses arbitrary JSON while recording exact source
+// key declaration order for schema `properties` maps into `x-apic-property-order`
+// before Go map marshaling sorts keys alphabetically.
+func decodePreservingPropertyOrder(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	val, _, err := decodeValueWithOrder(dec)
+	if err != nil {
+		return nil, err
+	}
+	return val, nil
+}
+
+func decodeValueWithOrder(dec *json.Decoder) (any, []string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, nil, err
+	}
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return tok, nil, nil
+	}
+	switch delim {
+	case '{':
+		obj := make(map[string]any)
+		var keys []string
+		seen := make(map[string]bool)
+		var propKeys []string
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, nil, err
+			}
+			k := kt.(string)
+			child, childKeys, err := decodeValueWithOrder(dec)
+			if err != nil {
+				return nil, nil, err
+			}
+			obj[k] = child
+			if !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+			if k == "properties" && len(childKeys) > 0 {
+				if cm, ok := child.(map[string]any); ok && isLikelySchemaPropertiesMap(cm) {
+					propKeys = childKeys
+				}
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, nil, err
+		}
+		if len(propKeys) > 0 {
+			if _, exists := obj["x-apic-property-order"]; !exists {
+				orderAny := make([]any, len(propKeys))
+				for i, pk := range propKeys {
+					orderAny[i] = pk
+				}
+				obj["x-apic-property-order"] = orderAny
+			}
+		}
+		return obj, keys, nil
+	case '[':
+		var arr []any
+		for dec.More() {
+			elem, _, err := decodeValueWithOrder(dec)
+			if err != nil {
+				return nil, nil, err
+			}
+			arr = append(arr, elem)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, nil, err
+		}
+		if arr == nil {
+			arr = []any{}
+		}
+		return arr, nil, nil
+	default:
+		return nil, nil, fmt.Errorf("unexpected delimiter %v", delim)
+	}
+}
+
+func isLikelySchemaPropertiesMap(m map[string]any) bool {
+	for _, v := range m {
+		switch v.(type) {
+		case map[string]any, bool:
+		default:
+			return false
+		}
+	}
+	return len(m) > 0
 }
 
 func normalizeTarget(t string) (string, error) {

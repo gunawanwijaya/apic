@@ -6,15 +6,20 @@ import (
 	"strings"
 )
 
-// Filter returns a shallow-cloned Document pruned to the requested operationIds
+// Filter returns a resolved, pruned Document restricted to the requested operationIds
 // (or all operations if methods is empty) and reachable component schemas.
 func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, error) {
 	if doc == nil {
 		return nil, nil
 	}
-	if len(methods) == 0 && len(doc.Paths) == 0 && len(doc.Webhooks) == 0 {
-		cp := *doc
-		return &cp, nil
+
+	work := cloneForResolve(doc)
+	if err := Resolve(work); err != nil {
+		return nil, err
+	}
+
+	if len(methods) == 0 && len(work.Paths) == 0 && len(work.Webhooks) == 0 {
+		return work, nil
 	}
 
 	allow := make(map[string]string, len(methods)) // lower -> original
@@ -26,21 +31,21 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 	}
 
 	out := &Document{
-		OpenAPI:      doc.OpenAPI,
-		Self:         doc.Self,
-		Info:         doc.Info,
-		Tags:         doc.Tags,
-		Servers:      doc.Servers,
-		Security:     doc.Security,
-		Webhooks:     doc.Webhooks,
-		XEnvelope:    doc.XEnvelope,
-		XSourceSHA:   doc.XSourceSHA,
-		XReleaseDate: doc.XReleaseDate,
+		OpenAPI:      work.OpenAPI,
+		Self:         work.Self,
+		Info:         work.Info,
+		Tags:         work.Tags,
+		Servers:      work.Servers,
+		Security:     work.Security,
+		Webhooks:     work.Webhooks,
+		XEnvelope:    work.XEnvelope,
+		XSourceSHA:   work.XSourceSHA,
+		XReleaseDate: work.XReleaseDate,
 		Paths:        make(map[string]*PathItem),
 	}
-	if len(doc.Paths) > 0 {
-		out.Paths = make(map[string]*PathItem, len(doc.Paths))
-		for path, item := range doc.Paths {
+	if len(work.Paths) > 0 {
+		out.Paths = make(map[string]*PathItem, len(work.Paths))
+		for path, item := range work.Paths {
 			if item == nil {
 				continue
 			}
@@ -71,10 +76,10 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 	var srcSchemas map[string]*Schema
 	var secSchemes map[string]*SecurityScheme
 	var srcMediaTypes map[string]*MediaType
-	if doc.Components != nil {
-		srcSchemas = doc.Components.Schemas
-		secSchemes = doc.Components.SecuritySchemes
-		srcMediaTypes = doc.Components.MediaTypes
+	if work.Components != nil {
+		srcSchemas = work.Components.Schemas
+		secSchemes = work.Components.SecuritySchemes
+		srcMediaTypes = work.Components.MediaTypes
 	}
 
 	reachable := make(map[string]bool)
@@ -147,6 +152,16 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 
+	visitHeader := func(h *Header) {
+		if h == nil {
+			return
+		}
+		visitSchema(h.Schema)
+		for _, mt := range h.Content {
+			visitMediaType(mt)
+		}
+	}
+
 	visitOp := func(op *Operation) {
 		if op == nil {
 			return
@@ -166,6 +181,9 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			visitSchema(resp.XUnwrapped)
 			for _, mt := range resp.Content {
 				visitMediaType(mt)
+			}
+			for _, h := range resp.Headers {
+				visitHeader(h)
 			}
 		}
 	}
@@ -196,7 +214,6 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 
-	// Preserve InputFile if present and referenced by any file-bearing schema or inline binary upload.
 	if inFile := srcSchemas["InputFile"]; inFile != nil && inFile.XKind == "file" && !reachable["InputFile"] {
 		for name := range reachable {
 			if sc := srcSchemas[name]; sc != nil && sc.XKind == "file" {
@@ -227,6 +244,39 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		MediaTypes:      keptMedia,
 	}
 	return out, nil
+}
+
+func cloneForResolve(doc *Document) *Document {
+	cp := *doc
+	if len(doc.Paths) > 0 {
+		cp.Paths = make(map[string]*PathItem, len(doc.Paths))
+		for k, v := range doc.Paths {
+			cp.Paths[k] = v
+		}
+	}
+	if len(doc.Webhooks) > 0 {
+		cp.Webhooks = make(map[string]*PathItem, len(doc.Webhooks))
+		for k, v := range doc.Webhooks {
+			cp.Webhooks[k] = v
+		}
+	}
+	if len(doc.Defs) > 0 {
+		cp.Defs = make(map[string]*Schema, len(doc.Defs))
+		for k, v := range doc.Defs {
+			cp.Defs[k] = v
+		}
+	}
+	if doc.Components != nil {
+		comp := *doc.Components
+		if len(doc.Components.Schemas) > 0 {
+			comp.Schemas = make(map[string]*Schema, len(doc.Components.Schemas))
+			for k, v := range doc.Components.Schemas {
+				comp.Schemas[k] = v
+			}
+		}
+		cp.Components = &comp
+	}
+	return &cp
 }
 
 func filterPathItem(path string, item *PathItem, allow map[string]string, matched map[string]bool) *PathItem {
