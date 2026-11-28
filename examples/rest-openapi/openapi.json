@@ -2,14 +2,36 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Tasks API",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "servers": [
     {
       "url": "http://localhost:8080"
     }
   ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
   "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Public health probe.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Healthy",
+            "content": {
+              "application/json": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/tasks": {
       "get": {
         "operationId": "listTasks",
@@ -19,6 +41,11 @@
             "name": "done",
             "in": "query",
             "schema": { "type": "boolean" }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "schema": { "$ref": "#/components/schemas/TaskPriority" }
           },
           {
             "name": "limit",
@@ -70,6 +97,22 @@
         }
       }
     },
+    "/tasks/events": {
+      "get": {
+        "operationId": "streamTaskEvents",
+        "summary": "Stream current tasks over Server-Sent Events.",
+        "responses": {
+          "200": {
+            "description": "SSE stream of tasks",
+            "content": {
+              "text/event-stream": {
+                "schema": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/tasks/{id}": {
       "parameters": [
         {
@@ -102,9 +145,12 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                   "title": { "type": "string" },
-                  "done": { "type": "boolean" }
+                  "done": { "type": "boolean" },
+                  "priority": { "$ref": "#/components/schemas/TaskPriority" },
+                  "assignee": { "type": ["string", "null"] }
                 }
               }
             }
@@ -158,22 +204,46 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
     "schemas": {
+      "TaskPriority": {
+        "type": "string",
+        "enum": ["low", "medium", "high"]
+      },
       "CreateTaskInput": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["title"],
         "properties": {
           "title": { "type": "string" },
-          "done": { "type": "boolean" }
+          "done": { "type": "boolean" },
+          "priority": { "$ref": "#/components/schemas/TaskPriority" },
+          "assignee": { "type": ["string", "null"] },
+          "labels": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
         }
       },
       "Task": {
         "type": "object",
-        "required": ["id", "title", "done"],
+        "additionalProperties": false,
+        "required": ["id", "title", "done", "priority", "assignee"],
         "properties": {
           "id": { "type": "string" },
           "title": { "type": "string" },
-          "done": { "type": "boolean" }
+          "done": { "type": "boolean" },
+          "priority": { "$ref": "#/components/schemas/TaskPriority" },
+          "assignee": { "type": ["string", "null"] },
+          "labels": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
         }
       }
     }

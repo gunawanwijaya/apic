@@ -10,5 +10,9 @@
 //
 // Generate all-in-one, layer-split, or method-sliced Go SDKs via go:generate:
 //
-//	//go:generate go tool apic gen -in openapi.json -out tgbot_gen.go -pkg tgbot -methods getMe,sendMessage,sendPhoto
+//	//go:generate go tool apic gen -in openapi.json -out sdk_gen.go -pkg sdk
+//
+// Gate breaking API changes in CI between two OpenAPI 3.1.0 contracts:
+//
+//	go tool apic diff -fail-on-breaking old_openapi.json new_openapi.json
 package apic

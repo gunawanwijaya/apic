@@ -3,28 +3,28 @@ package main
 import (
 	"context"
 	"fmt"
+	"iter"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
-
-type bearerTransport struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	r := req.Clone(req.Context())
-	r.Header.Set("Authorization", "Bearer "+t.token)
-	return t.base.RoundTrip(r)
-}
 
 func newTasksServer() *Server {
 	var mu sync.Mutex
 	store := map[string]Task{}
 
 	return NewServer().
+		Auth(func(ctx context.Context, creds AuthCredentials) (context.Context, error) {
+			if creds.BearerAuth != "demo-token" {
+				return nil, &APIError{ErrorCode: http.StatusUnauthorized, Description: "invalid bearer token"}
+			}
+			return ctx, nil
+		}).
+		Health(func(_ context.Context, _ HealthRequest) (HealthResponse, error) {
+			return HealthResponse{Result: "ok"}, nil
+		}).
 		CreateTask(func(_ context.Context, req CreateTaskRequest) (CreateTaskResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -32,7 +32,18 @@ func newTasksServer() *Server {
 			if req.IdempotencyKey != nil && *req.IdempotencyKey != "" {
 				id = "idem_" + *req.IdempotencyKey
 			}
-			t := Task{ID: id, Title: req.Title, Done: req.Done != nil && *req.Done}
+			prio := TaskPriorityMedium
+			if req.Priority != nil {
+				prio = *req.Priority
+			}
+			t := Task{
+				ID:       id,
+				Title:    req.Title,
+				Done:     req.Done != nil && *req.Done,
+				Priority: prio,
+				Assignee: req.Assignee,
+				Labels:   req.Labels,
+			}
 			store[id] = t
 			return CreateTaskResponse{Task: t}, nil
 		}).
@@ -44,12 +55,36 @@ func newTasksServer() *Server {
 				if req.Done != nil && t.Done != *req.Done {
 					continue
 				}
+				if req.Priority != nil && t.Priority != *req.Priority {
+					continue
+				}
 				out = append(out, t)
 				if req.Limit != nil && int64(len(out)) >= *req.Limit {
 					break
 				}
 			}
 			return ListTasksResponse{Result: out}, nil
+		}).
+		StreamTaskEvents(func(_ context.Context, _ StreamTaskEventsRequest) iter.Seq2[StreamTaskEventsResponse, error] {
+			return func(yield func(StreamTaskEventsResponse, error) bool) {
+				mu.Lock()
+				keys := make([]string, 0, len(store))
+				for k := range store {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				snapshot := make([]Task, 0, len(keys))
+				for _, k := range keys {
+					snapshot = append(snapshot, store[k])
+				}
+				mu.Unlock()
+
+				for _, t := range snapshot {
+					if !yield(StreamTaskEventsResponse{Task: t}, nil) {
+						return
+					}
+				}
+			}
 		}).
 		GetTask(func(_ context.Context, req GetTaskRequest) (GetTaskResponse, error) {
 			mu.Lock()
@@ -73,6 +108,12 @@ func newTasksServer() *Server {
 			if req.Done != nil {
 				t.Done = *req.Done
 			}
+			if req.Priority != nil {
+				t.Priority = *req.Priority
+			}
+			if req.Assignee != nil {
+				t.Assignee = req.Assignee
+			}
 			store[req.ID] = t
 			return UpdateTaskResponse{Task: t}, nil
 		}).
@@ -91,7 +132,7 @@ func newTasksServer() *Server {
 func main() {
 	_ = NewClient(&http.Client{
 		Timeout:   10 * time.Second,
-		Transport: bearerTransport{base: http.DefaultTransport, token: "demo-token"},
+		Transport: BearerAuthTransport{Base: http.DefaultTransport, Token: "demo-token"},
 	})
 	log.Println("ready on :8080")
 	log.Fatal(http.ListenAndServe(":8080", newTasksServer()))
