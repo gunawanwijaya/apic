@@ -25,12 +25,14 @@ import (
 {{ template "types_contract" . }}
 {{- if .EnableClient }}
 {{ template "client_core" . }}
+{{ template "client_auth" . }}
 {{ template "client_stream" . }}
 {{ template "client_multipart" . }}
 {{ template "client_methods" . }}
 {{- end }}
 {{- if or .EnableServer .EnableWebhook }}
 {{ template "server_core" . }}
+{{ template "server_auth" . }}
 {{ template "server_stream" . }}
 {{ template "server_webhook" . }}
 {{ template "server_struct" . }}

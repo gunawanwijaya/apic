@@ -7,15 +7,16 @@ import (
 )
 
 type Document struct {
-	OpenAPI      string               `json:"openapi"`
-	Info         Info                 `json:"info"`
-	Servers      []Server             `json:"servers,omitempty"`
-	Paths        map[string]*PathItem `json:"paths,omitempty"`
-	Webhooks     map[string]*PathItem `json:"webhooks,omitempty"`
-	Components   *Components          `json:"components,omitempty"`
-	XEnvelope    *Envelope            `json:"x-apic-envelope,omitempty"`
-	XSourceSHA   string               `json:"x-apic-source-sha256,omitempty"`
-	XReleaseDate string               `json:"x-apic-release-date,omitempty"`
+	OpenAPI      string                `json:"openapi"`
+	Info         Info                  `json:"info"`
+	Servers      []Server              `json:"servers,omitempty"`
+	Paths        map[string]*PathItem  `json:"paths,omitempty"`
+	Webhooks     map[string]*PathItem  `json:"webhooks,omitempty"`
+	Components   *Components           `json:"components,omitempty"`
+	XEnvelope    *Envelope             `json:"x-apic-envelope,omitempty"`
+	XSourceSHA   string                `json:"x-apic-source-sha256,omitempty"`
+	XReleaseDate string                `json:"x-apic-release-date,omitempty"`
+	Security     []map[string][]string `json:"security,omitempty"`
 }
 
 // Envelope describes an RPC wrapper object around method responses (e.g., {"ok": true, "result": ...}).
@@ -100,13 +101,14 @@ func EffectiveOperationID(method, path, opID string) string {
 }
 
 type Operation struct {
-	OperationID string               `json:"operationId"`
-	Summary     string               `json:"summary,omitempty"`
-	Description string               `json:"description,omitempty"`
-	Parameters  []Parameter          `json:"parameters,omitempty"`
-	RequestBody *RequestBody         `json:"requestBody,omitempty"`
-	Responses   map[string]*Response `json:"responses"`
-	XMultipart  string               `json:"x-apic-multipart,omitempty"` // "", "direct", or "attach"
+	OperationID string                 `json:"operationId"`
+	Summary     string                 `json:"summary,omitempty"`
+	Description string                 `json:"description,omitempty"`
+	Parameters  []Parameter            `json:"parameters,omitempty"`
+	RequestBody *RequestBody           `json:"requestBody,omitempty"`
+	Responses   map[string]*Response   `json:"responses"`
+	XMultipart  string                 `json:"x-apic-multipart,omitempty"` // "", "direct", or "attach"
+	Security    *[]map[string][]string `json:"security,omitempty"`
 }
 
 type Parameter struct {
@@ -134,7 +136,17 @@ type MediaType struct {
 }
 
 type Components struct {
-	Schemas map[string]*Schema `json:"schemas,omitempty"`
+	Schemas         map[string]*Schema         `json:"schemas,omitempty"`
+	SecuritySchemes map[string]*SecurityScheme `json:"securitySchemes,omitempty"`
+}
+
+type SecurityScheme struct {
+	Type         string `json:"type"`
+	Description  string `json:"description,omitempty"`
+	Name         string `json:"name,omitempty"`
+	In           string `json:"in,omitempty"`
+	Scheme       string `json:"scheme,omitempty"`
+	BearerFormat string `json:"bearerFormat,omitempty"`
 }
 
 type Schema struct {
@@ -155,6 +167,26 @@ type Schema struct {
 	PropertyOrder        []string           `json:"x-apic-property-order,omitempty"`
 	Required             []string           `json:"required,omitempty"`
 	XKind                string             `json:"x-apic-kind,omitempty"`
+}
+
+func (s Schema) MarshalJSON() ([]byte, error) {
+	type alias Schema
+	var rawType any
+	switch {
+	case s.Type != "" && s.Nullable:
+		rawType = []string{s.Type, "null"}
+	case s.Type != "":
+		rawType = s.Type
+	case s.Nullable:
+		rawType = "null"
+	}
+	return json.Marshal(struct {
+		alias
+		Type any `json:"type,omitempty"`
+	}{
+		alias: alias(s),
+		Type:  rawType,
+	})
 }
 
 func (s *Schema) UnmarshalJSON(data []byte) error {

@@ -25,7 +25,17 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 
-	out := *doc
+	out := &Document{
+		OpenAPI:      doc.OpenAPI,
+		Info:         doc.Info,
+		Servers:      doc.Servers,
+		Security:     doc.Security,
+		Webhooks:     doc.Webhooks,
+		XEnvelope:    doc.XEnvelope,
+		XSourceSHA:   doc.XSourceSHA,
+		XReleaseDate: doc.XReleaseDate,
+		Paths:        make(map[string]*PathItem),
+	}
 	if len(doc.Paths) > 0 {
 		out.Paths = make(map[string]*PathItem, len(doc.Paths))
 		for path, item := range doc.Paths {
@@ -56,8 +66,11 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		out.Webhooks = nil
 	}
 
-	if doc.Components == nil || len(doc.Components.Schemas) == 0 {
-		return &out, nil
+	var srcSchemas map[string]*Schema
+	var secSchemes map[string]*SecurityScheme
+	if doc.Components != nil {
+		srcSchemas = doc.Components.Schemas
+		secSchemes = doc.Components.SecuritySchemes
 	}
 
 	reachable := make(map[string]bool)
@@ -70,7 +83,7 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			name := strings.TrimPrefix(s.Ref, "#/components/schemas/")
 			if !reachable[name] {
 				reachable[name] = true
-				visitSchema(doc.Components.Schemas[name])
+				visitSchema(srcSchemas[name])
 			}
 		}
 		if s.Discriminator != nil {
@@ -78,7 +91,7 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 				name := strings.TrimPrefix(ref, "#/components/schemas/")
 				if !reachable[name] {
 					reachable[name] = true
-					visitSchema(doc.Components.Schemas[name])
+					visitSchema(srcSchemas[name])
 				}
 			}
 		}
@@ -146,7 +159,7 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 	if out.XEnvelope != nil && out.XEnvelope.ParametersSchema != "" {
-		if ps := doc.Components.Schemas[out.XEnvelope.ParametersSchema]; ps != nil {
+		if ps := srcSchemas[out.XEnvelope.ParametersSchema]; ps != nil {
 			reachable[out.XEnvelope.ParametersSchema] = true
 			visitSchema(ps)
 		}
@@ -154,12 +167,15 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 
 	keptSchemas := make(map[string]*Schema, len(reachable))
 	for name := range reachable {
-		if s := doc.Components.Schemas[name]; s != nil {
+		if s := srcSchemas[name]; s != nil {
 			keptSchemas[name] = s
 		}
 	}
-	out.Components = &Components{Schemas: keptSchemas}
-	return &out, nil
+	out.Components = &Components{
+		Schemas:         keptSchemas,
+		SecuritySchemes: secSchemes,
+	}
+	return out, nil
 }
 
 func filterPathItem(path string, item *PathItem, allow map[string]string, matched map[string]bool) *PathItem {

@@ -131,7 +131,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 		return nil
 	}
 
-	usedServerMethods := map[string]int{"ServeHTTP": 1, "OnError": 1}
+	usedServerMethods := map[string]int{"ServeHTTP": 1, "OnError": 1, "Auth": 1}
 	for _, m := range methods {
 		usedServerMethods[m.GoName] = 1
 	}
@@ -193,7 +193,12 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	return out
 }
 
-func (e *emitter) buildMethods() []methodView {
+func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodView {
+	supportedSchemes := make(map[string]bool, len(securitySchemes))
+	for _, sc := range securitySchemes {
+		supportedSchemes[sc.Key] = true
+	}
+
 	var methods []methodView
 	usedMethodNames := make(map[string]int)
 
@@ -268,26 +273,30 @@ func (e *emitter) buildMethods() []methodView {
 				}
 			}
 
+			reqAuth, allowedSchemes := e.resolveMethodSecurity(op, supportedSchemes)
+
 			methods = append(methods, methodView{
-				HTTPMethod:        mo.Method,
-				Path:              path,
-				OperationID:       opID,
-				GoName:            goName,
-				Doc:               cleanDoc(op.Summary),
-				SuccessStatus:     res.status,
-				HasBody:           hasBody,
-				PathParams:        pathParams,
-				QueryParams:       queryParams,
-				HeaderParams:      headerParams,
-				RequestType:       reqName,
-				RequestFields:     reqFields,
-				ResponseType:      respName,
-				ResponseGoType:    respGoType,
-				ResponseEmbedded:  embedded,
-				ResponseEmpty:     respEmpty,
-				ResponseBinary:    res.binary,
-				BinaryContentType: res.binaryCT,
-				StreamMode:        res.streamMode,
+				HTTPMethod:             mo.Method,
+				Path:                   path,
+				OperationID:            opID,
+				GoName:                 goName,
+				Doc:                    cleanDoc(op.Summary),
+				SuccessStatus:          res.status,
+				HasBody:                hasBody,
+				PathParams:             pathParams,
+				QueryParams:            queryParams,
+				HeaderParams:           headerParams,
+				RequestType:            reqName,
+				RequestFields:          reqFields,
+				ResponseType:           respName,
+				ResponseGoType:         respGoType,
+				ResponseEmbedded:       embedded,
+				ResponseEmpty:          respEmpty,
+				ResponseBinary:         res.binary,
+				BinaryContentType:      res.binaryCT,
+				StreamMode:             res.streamMode,
+				RequireAuth:            reqAuth,
+				SecuritySchemesLiteral: goStringSliceLiteral(allowedSchemes),
 			})
 		}
 	}

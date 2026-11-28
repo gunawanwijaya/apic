@@ -37,6 +37,7 @@ type emitter struct {
 	hasSSE            bool
 	hasNDJSON         bool
 	hasBinaryResp     bool
+	hasBearerAuth     bool
 }
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {
@@ -266,6 +267,10 @@ func stripTypeModifiers(goType string) string {
 			continue
 		}
 		if rest, ok := strings.CutPrefix(goType, "[]"); ok {
+			goType = rest
+			continue
+		}
+		if rest, ok := strings.CutPrefix(goType, "map[string]"); ok {
 			goType = rest
 			continue
 		}

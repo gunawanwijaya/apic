@@ -1,0 +1,80 @@
+{{ define "server_auth" -}}
+{{- if and .EnableServer .HasServerAuth }}
+// AuthCredentials holds credentials extracted from incoming HTTP requests according to OpenAPI securitySchemes.
+type AuthCredentials struct {
+	OperationID string
+{{- range .SecuritySchemes }}
+{{- if eq .Kind "basic" }}
+	{{ .UserField }} string
+	{{ .PassField }} string
+{{- else }}
+	{{ .FieldName }} string
+{{- end }}
+{{- end }}
+}
+
+func (_apicRuntime) authenticate(s *Server, r *http.Request, opID string, allowed []string) (*http.Request, error) {
+	fn := s._auth.Load()
+	if fn == nil || *fn == nil {
+		return r, nil
+	}
+	creds := AuthCredentials{OperationID: opID}
+	matched := make(map[string]bool, {{ len .SecuritySchemes }})
+{{- range .SecuritySchemes }}
+{{- if eq .Kind "bearer" }}
+	if h := r.Header.Get("Authorization"); len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		if tok := strings.TrimSpace(h[7:]); tok != "" {
+			creds.{{ .FieldName }} = tok
+			matched[{{ printf "%q" .Key }}] = true
+		}
+	}
+{{- else if eq .Kind "basic" }}
+	if u, p, ok := r.BasicAuth(); ok {
+		creds.{{ .UserField }} = u
+		creds.{{ .PassField }} = p
+		matched[{{ printf "%q" .Key }}] = true
+	}
+{{- else if eq .Kind "apiKey" }}
+{{- if eq .In "header" }}
+	if v := r.Header.Get({{ printf "%q" .ParamName }}); v != "" {
+		creds.{{ .FieldName }} = v
+		matched[{{ printf "%q" .Key }}] = true
+	}
+{{- else if eq .In "query" }}
+	if v := r.URL.Query().Get({{ printf "%q" .ParamName }}); v != "" {
+		creds.{{ .FieldName }} = v
+		matched[{{ printf "%q" .Key }}] = true
+	}
+{{- else if eq .In "cookie" }}
+	if c, err := r.Cookie({{ printf "%q" .ParamName }}); err == nil && c.Value != "" {
+		creds.{{ .FieldName }} = c.Value
+		matched[{{ printf "%q" .Key }}] = true
+	}
+{{- end }}
+{{- end }}
+{{- end }}
+	ok := false
+	if len(allowed) == 0 {
+		ok = len(matched) > 0
+	} else {
+		for _, name := range allowed {
+			if matched[name] {
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return nil, &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
+	}
+	ctx, err := (*fn)(r.Context(), creds)
+	if err != nil {
+		return nil, err
+	}
+	if ctx != nil {
+		r = r.WithContext(ctx)
+	}
+	return r, nil
+}
+{{- end }}
+{{- end }}

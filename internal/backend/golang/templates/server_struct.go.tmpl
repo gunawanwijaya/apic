@@ -4,6 +4,9 @@
 type Server struct {
 	_handler http.Handler
 	_onError atomic.Pointer[func(r *http.Request, err error)]
+{{- if and .EnableServer .HasServerAuth }}
+	_auth    atomic.Pointer[func(ctx context.Context, creds AuthCredentials) (context.Context, error)]
+{{- end }}
 {{- if .EnableServer }}
 {{- range .Methods }}
 {{- if .StreamMode }}
@@ -31,6 +34,18 @@ func (s *Server) OnError(fn func(r *http.Request, err error)) *Server {
 	}
 	return s
 }
+
+{{- if and .EnableServer .HasServerAuth }}
+// Auth registers a concurrency-safe authentication hook invoked before protected route handlers.
+func (s *Server) Auth(fn func(ctx context.Context, creds AuthCredentials) (context.Context, error)) *Server {
+	if fn == nil {
+		s._auth.Store(nil)
+	} else {
+		s._auth.Store(&fn)
+	}
+	return s
+}
+{{- end }}
 
 {{- if .EnableServer }}
 {{ range .Methods -}}

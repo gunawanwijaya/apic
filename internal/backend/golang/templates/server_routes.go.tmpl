@@ -27,6 +27,15 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 		if hp == nil {
 			return {{ $errRet }}_apic.unimpl({{ printf "%q" .OperationID }})
 		}
+{{- if and $.HasServerAuth .RequireAuth }}
+		{
+			authReq, err := _apic.authenticate(s, r, {{ printf "%q" .OperationID }}, {{ .SecuritySchemesLiteral }})
+			if err != nil {
+				return {{ $errRet }}err
+			}
+			r = authReq
+		}
+{{- end }}
 		var req {{ .RequestType }}
 {{ template "server_route_params" . }}
 {{- if .StreamMode }}

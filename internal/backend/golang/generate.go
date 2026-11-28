@@ -28,6 +28,8 @@ type templateData struct {
 	Package          string
 	Imports          []string
 	ServerSpec       serverSpecView
+	SecuritySchemes  []securitySchemeView
+	HasServerAuth    bool
 	Envelope         *envelopeView
 	HasServerInt     bool
 	HasServerFloat   bool
@@ -71,7 +73,8 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 
 	e := newEmitter(filteredDoc, opts)
 	schemas := e.buildSchemas()
-	methods := e.buildMethods()
+	securitySchemes := e.buildSecuritySchemes()
+	methods := e.buildMethods(securitySchemes)
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
 	hasStream := e.hasSSE || e.hasNDJSON
@@ -96,6 +99,16 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	enableClient := opts.Components["client"]
 	enableServer := opts.Components["server"] && len(methods) > 0
 	enableWebhook := opts.Components["webhook"] && len(webhooks) > 0
+
+	hasServerAuth := false
+	if enableServer && len(securitySchemes) > 0 {
+		for _, m := range methods {
+			if m.RequireAuth {
+				hasServerAuth = true
+				break
+			}
+		}
+	}
 
 	hasWebhookSecret := false
 	if enableWebhook {
@@ -123,10 +136,12 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
-			hasStream, e.hasBinaryResp,
+			hasStream, e.hasBinaryResp, hasServerAuth && e.hasBearerAuth,
 			srvSpec, hasWebhookSecret, e.usesRawJSON, e.needsNetURL, needsClientStrconv, needsServerStrconv,
 		),
 		ServerSpec:       srvSpec,
+		SecuritySchemes:  securitySchemes,
+		HasServerAuth:    hasServerAuth,
 		Envelope:         env,
 		HasServerInt:     hasServerInt,
 		HasServerFloat:   hasServerFloat,
@@ -192,7 +207,7 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
-	hasStream, hasBinaryResp bool,
+	hasStream, hasBinaryResp, needsServerBearerStrings bool,
 	srvSpec serverSpecView,
 	hasWebhookSecret, usesRawJSON, needsNetURL, needsClientStrconv, needsServerStrconv bool,
 ) []string {
@@ -246,7 +261,7 @@ func computeImports(
 		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
 			imps[pkg] = true
 		}
-		if srvSpec.HasPathToken {
+		if srvSpec.HasPathToken || needsServerBearerStrings {
 			imps["strings"] = true
 		}
 		if needsServerStrconv {

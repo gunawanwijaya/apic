@@ -11,6 +11,17 @@ type serverSpecView struct {
 	Variables      []string
 }
 
+type securitySchemeView struct {
+	Key           string
+	Kind          string // "bearer", "basic", "apiKey"
+	In            string // "header", "query", "cookie" (for apiKey)
+	ParamName     string // header/query/cookie name (for apiKey)
+	TransportName string
+	FieldName     string
+	UserField     string
+	PassField     string
+}
+
 type envelopeView struct {
 	ErrorPrefix      string
 	OKField          string
@@ -171,27 +182,29 @@ func (p paramView) ParseHelper() string {
 }
 
 type methodView struct {
-	HTTPMethod          string
-	Path                string
-	OperationID         string
-	GoName              string
-	Doc                 string
-	SuccessStatus       int
-	HasBody             bool
-	HasUpload           bool
-	HasUploadBody       string
-	WriteMultipartBody  string
-	DecodeMultipartBody string
-	PathParams          []paramView
-	QueryParams         []paramView
-	HeaderParams        []paramView
-	RequestType         string
-	RequestFields       []fieldView
-	ResponseType        string
-	ResponseGoType      string
-	ResponseEmbedded    bool
-	ResponseEmpty       bool
-	ResponseBinary      bool
-	BinaryContentType   string
-	StreamMode          string // "", "sse", or "ndjson"
+	HTTPMethod             string
+	Path                   string
+	OperationID            string
+	GoName                 string
+	Doc                    string
+	SuccessStatus          int
+	HasBody                bool
+	HasUpload              bool
+	HasUploadBody          string
+	WriteMultipartBody     string
+	DecodeMultipartBody    string
+	PathParams             []paramView
+	QueryParams            []paramView
+	HeaderParams           []paramView
+	RequestType            string
+	RequestFields          []fieldView
+	ResponseType           string
+	ResponseGoType         string
+	ResponseEmbedded       bool
+	ResponseEmpty          bool
+	ResponseBinary         bool
+	BinaryContentType      string
+	StreamMode             string // "", "sse", or "ndjson"
+	RequireAuth            bool
+	SecuritySchemesLiteral string
 }
