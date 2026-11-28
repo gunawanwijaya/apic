@@ -1,0 +1,89 @@
+{{ define "types_runtime" -}}
+type _apicRuntime struct{}
+
+var _apic _apicRuntime
+
+{{- if .Envelope }}
+type _apicEnvelope struct {
+	OK          bool            `json:{{ printf "%q" .Envelope.OKField }}`
+	Result      json.RawMessage `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ResultField) }}`
+{{- if .Envelope.ErrorCodeField }}
+	ErrorCode   int             `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ErrorCodeField) }}`
+{{- end }}
+{{- if .Envelope.DescriptionField }}
+	Description string          `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.DescriptionField) }}`
+{{- end }}
+{{- if .Envelope.ParametersType }}
+	Parameters  *{{ .Envelope.ParametersType }} `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ParametersField) }}`
+{{- end }}
+}
+{{- end }}
+
+{{- if .HasFileType }}
+// InputFile represents a binary file payload for multipart/form-data uploads.
+type InputFile struct {
+	Filename string
+	io.Reader
+}
+
+func (f InputFile) MarshalJSON() ([]byte, error) { return json.Marshal(f.Filename) }
+
+func (f *InputFile) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return json.Unmarshal(trimmed, &f.Filename)
+}
+
+{{- if and .EnableClient .HasUpload }}
+type _apicUploadPart struct {
+	fieldName string
+	filename  string
+	reader    io.Reader
+}
+
+func (f InputFile) _hasUpload() bool { return f.Reader != nil }
+
+func (f InputFile) _hoistUpload(parts *[]_apicUploadPart) InputFile {
+	if f.Reader == nil {
+		return f
+	}
+	id := fmt.Sprintf("file_%d", len(*parts))
+	name := f.Filename
+	if name == "" {
+		name = id
+	}
+	*parts = append(*parts, _apicUploadPart{fieldName: id, filename: name, reader: f.Reader})
+	return InputFile{Filename: "attach://" + id}
+}
+{{- end }}
+
+{{- if and .EnableServer .HasUpload }}
+func (f *InputFile) _bindAttachments(open func(string) (InputFile, bool)) {
+	if name, ok := strings.CutPrefix(f.Filename, "attach://"); ok {
+		if up, ok := open(name); ok {
+			*f = up
+		}
+	}
+}
+{{- end }}
+{{- end }}
+
+// APIError represents an error returned by the remote API.
+type APIError struct {
+	ErrorCode   int    `json:"error_code"`
+	Description string `json:"description"`
+{{- if and .Envelope .Envelope.ParametersType }}
+	Parameters  *{{ .Envelope.ParametersType }} `json:"parameters,omitzero"`
+{{- end }}
+}
+
+func (e *APIError) Error() string {
+{{- if .Envelope }}
+	return fmt.Sprintf("%s %d: %s", {{ printf "%q" .Envelope.ErrorPrefix }}, e.ErrorCode, e.Description)
+{{- else }}
+	return fmt.Sprintf("api error %d: %s", e.ErrorCode, e.Description)
+{{- end }}
+}
+{{- end }}

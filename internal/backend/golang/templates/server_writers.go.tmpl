@@ -1,0 +1,60 @@
+{{ define "server_writers" -}}
+{{- if .EnableServer }}
+func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any) {
+{{- if .Envelope }}
+	w.Header().Set("Content-Type", "application/json")
+	raw, _ := json.Marshal(map[string]any{
+		{{ printf "%q" .Envelope.OKField }}:     true,
+		{{ printf "%q" .Envelope.ResultField }}: res,
+	})
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+{{- else }}
+	if status == http.StatusNoContent || res == nil {
+		w.WriteHeader(status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	raw, _ := json.Marshal(res)
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+{{- end }}
+}
+{{- end }}
+
+func (_apicRuntime) writeServerError(s *Server, w http.ResponseWriter, r *http.Request, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		if fn := s._onError.Load(); fn != nil && *fn != nil {
+			(*fn)(r, err)
+		}
+		apiErr = &APIError{ErrorCode: http.StatusInternalServerError, Description: "internal server error"}
+	}
+	code := apiErr.ErrorCode
+	if code < 100 || code > 599 {
+		code = http.StatusBadRequest
+	}
+{{- if .Envelope }}
+	resp := map[string]any{ {{ printf "%q" .Envelope.OKField }}: false}
+{{- if .Envelope.ErrorCodeField }}
+	resp[{{ printf "%q" .Envelope.ErrorCodeField }}] = code
+{{- end }}
+{{- if .Envelope.DescriptionField }}
+	resp[{{ printf "%q" .Envelope.DescriptionField }}] = apiErr.Description
+{{- end }}
+{{- if .Envelope.ParametersType }}
+	if apiErr.Parameters != nil {
+		resp[{{ printf "%q" .Envelope.ParametersField }}] = apiErr.Parameters
+	}
+{{- end }}
+	raw, _ := json.Marshal(resp)
+{{- else }}
+	outErr := *apiErr
+	outErr.ErrorCode = code
+	raw, _ := json.Marshal(outErr)
+{{- end }}
+	w.WriteHeader(code)
+	_, _ = w.Write(raw)
+}
+{{- end }}

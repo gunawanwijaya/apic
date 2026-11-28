@@ -1,0 +1,86 @@
+{{ define "server_stream" -}}
+{{- if .EnableServer }}
+{{- if .HasStream }}
+func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, status int, contentType string, sse bool, fn func(*http.Request, func(any) error) error) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+{{ template "server_path_token" . }}
+		rc := http.NewResponseController(w)
+		started := false
+		emit := func(v any) error {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			if !started {
+				w.Header().Set("Content-Type", contentType)
+				if sse {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				w.WriteHeader(status)
+				started = true
+			}
+			if sse {
+				if _, err := w.Write([]byte("data: ")); err != nil {
+					return err
+				}
+				if _, err := w.Write(raw); err != nil {
+					return err
+				}
+				if _, err := w.Write([]byte("\n\n")); err != nil {
+					return err
+				}
+			} else {
+				if _, err := w.Write(raw); err != nil {
+					return err
+				}
+				if _, err := w.Write([]byte("\n")); err != nil {
+					return err
+				}
+			}
+			_ = rc.Flush()
+			return nil
+		}
+		if err := fn(r, emit); err != nil {
+			if !started {
+				_apic.writeServerError(s, w, r, err)
+			} else if onErr := s._onError.Load(); onErr != nil && *onErr != nil {
+				(*onErr)(r, err)
+			}
+			return
+		}
+		if !started {
+			w.Header().Set("Content-Type", contentType)
+			if sse {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			w.WriteHeader(status)
+		}
+	})
+}
+{{- end }}
+
+{{- if .HasBinaryResp }}
+func (_apicRuntime) handleBinary(s *Server, mux *http.ServeMux, pattern string, status int, defaultCT string, fn func(*http.Request) (io.ReadCloser, string, error)) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+{{ template "server_path_token" . }}
+		body, ct, err := fn(r)
+		if err != nil {
+			_apic.writeServerError(s, w, r, err)
+			return
+		}
+		if ct == "" {
+			ct = defaultCT
+		}
+		if ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(status)
+		if body != nil {
+			defer body.Close()
+			_, _ = io.Copy(w, body)
+		}
+	})
+}
+{{- end }}
+{{- end }}
+{{- end }}

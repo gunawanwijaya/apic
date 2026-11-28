@@ -1,0 +1,88 @@
+{{ define "types_union_unmarshal" -}}
+{{- if .HasDiscUnion }}
+func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *json.RawMessage, valDst any, alloc func(string) any) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	*rawDst = append((*rawDst)[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return err
+	}
+	rawTag, ok := obj[prop]
+	if !ok {
+		return nil
+	}
+	var tag string
+	if err := json.Unmarshal(rawTag, &tag); err != nil {
+		return err
+	}
+	ptr := alloc(tag)
+	if ptr == nil {
+		return nil
+	}
+	if err := json.Unmarshal(trimmed, ptr); err != nil {
+		return err
+	}
+	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	return nil
+}
+{{- end }}
+
+{{- if .HasOverlap }}
+type _apicOverlapSpec struct {
+	alloc func() any
+	known []string
+	req   []string
+}
+
+func (_apicRuntime) unmarshalOverlap(data []byte, rawDst *json.RawMessage, valDst any, specs []_apicOverlapSpec) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	*rawDst = append((*rawDst)[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawObj); err != nil {
+		return err
+	}
+	bestIdx, bestScore := -1, -1
+	for i, sp := range specs {
+		if s := _apic.countJSONKeyOverlap(rawObj, sp.known, sp.req); s > bestScore {
+			bestIdx, bestScore = i, s
+		}
+	}
+	if bestIdx < 0 {
+		return nil
+	}
+	ptr := specs[bestIdx].alloc()
+	if err := json.Unmarshal(trimmed, ptr); err != nil {
+		return err
+	}
+	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	return nil
+}
+
+func (_apicRuntime) countJSONKeyOverlap(rawObj map[string]json.RawMessage, knownKeys []string, reqKeys []string) int {
+	for _, rk := range reqKeys {
+		if _, ok := rawObj[rk]; !ok {
+			return -1
+		}
+	}
+	score := 0
+	for _, k := range knownKeys {
+		if _, ok := rawObj[k]; ok {
+			score++
+		}
+	}
+	return score
+}
+{{- end }}
+{{- end }}

@@ -1,0 +1,136 @@
+{{ define "server_route_params" -}}
+{{- $errRet := "nil, " -}}
+{{- if .StreamMode }}{{ $errRet = "" }}{{ else if .ResponseBinary }}{{ $errRet = "nil, \"\", " }}{{ end }}
+{{- range .PathParams }}
+{{- if eq .ScalarType "string" }}
+		req.{{ .GoName }} = r.PathValue({{ printf "%q" .WireName }})
+		if req.{{ .GoName }} == "" {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing path parameter %s" .WireName) }}}
+		}
+{{- else }}
+		{
+			v, err := {{ .ParseHelper }}(r.PathValue({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid path parameter %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = v
+		}
+{{- end }}
+{{- end }}
+{{- if .QueryParams }}
+		q := r.URL.Query()
+{{- range .QueryParams }}
+{{- if .IsSlice }}
+{{- if eq .ScalarType "string" }}
+		if vals := q[{{ printf "%q" .WireName }}]; len(vals) > 0 {
+			req.{{ .GoName }} = append(req.{{ .GoName }}, vals...)
+		}
+{{- else }}
+		for _, raw := range q[{{ printf "%q" .WireName }}] {
+			v, err := {{ .ParseHelper }}(raw)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid query parameter %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = append(req.{{ .GoName }}, v)
+		}
+{{- end }}
+{{- if .Required }}
+		if len(req.{{ .GoName }}) == 0 {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required query parameter %s" .WireName) }}}
+		}
+{{- end }}
+{{- else if .Required }}
+		if !q.Has({{ printf "%q" .WireName }}) {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required query parameter %s" .WireName) }}}
+		}
+{{- if eq .ScalarType "string" }}
+		req.{{ .GoName }} = q.Get({{ printf "%q" .WireName }})
+{{- else }}
+		{
+			v, err := {{ .ParseHelper }}(q.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid query parameter %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = v
+		}
+{{- end }}
+{{- else }}
+		if q.Has({{ printf "%q" .WireName }}) {
+{{- if eq .ScalarType "string" }}
+			v := q.Get({{ printf "%q" .WireName }})
+			req.{{ .GoName }} = &v
+{{- else }}
+			v, err := {{ .ParseHelper }}(q.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid query parameter %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = &v
+{{- end }}
+		}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range .HeaderParams }}
+{{- if .IsSlice }}
+{{- if eq .ScalarType "string" }}
+		if vals := r.Header.Values({{ printf "%q" .WireName }}); len(vals) > 0 {
+			req.{{ .GoName }} = append(req.{{ .GoName }}, vals...)
+		}
+{{- else }}
+		for _, raw := range r.Header.Values({{ printf "%q" .WireName }}) {
+			v, err := {{ .ParseHelper }}(raw)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = append(req.{{ .GoName }}, v)
+		}
+{{- end }}
+{{- if .Required }}
+		if len(req.{{ .GoName }}) == 0 {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required header %s" .WireName) }}}
+		}
+{{- end }}
+{{- else if .Required }}
+		if len(r.Header.Values({{ printf "%q" .WireName }})) == 0 {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "missing required header %s" .WireName) }}}
+		}
+{{- if eq .ScalarType "string" }}
+		req.{{ .GoName }} = r.Header.Get({{ printf "%q" .WireName }})
+{{- else }}
+		{
+			v, err := {{ .ParseHelper }}(r.Header.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = v
+		}
+{{- end }}
+{{- else }}
+		if len(r.Header.Values({{ printf "%q" .WireName }})) > 0 {
+{{- if eq .ScalarType "string" }}
+			v := r.Header.Get({{ printf "%q" .WireName }})
+			req.{{ .GoName }} = &v
+{{- else }}
+			v, err := {{ .ParseHelper }}(r.Header.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = &v
+{{- end }}
+		}
+{{- end }}
+{{- end }}
+{{- if .HasBody }}
+{{- if .HasUpload }}
+		cleanup, err := _apic.decodeUploadRequest(r, &req)
+		if err != nil {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+		defer cleanup()
+{{- else }}
+		if err := _apic.decodeServerRequest(r, &req); err != nil {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+{{- end }}
+{{- end }}
+{{- end }}

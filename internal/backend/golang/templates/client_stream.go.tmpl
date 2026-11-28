@@ -1,0 +1,99 @@
+{{ define "client_stream" -}}
+{{- if or .HasStream .HasBinaryResp }}
+func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any) (*http.Response, error) {
+	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
+	if err != nil {
+		return nil, err
+	}
+	hc := c.Client
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, err := _apic.decodeResponse(resp)
+		if err == nil {
+			err = &APIError{ErrorCode: resp.StatusCode, Description: http.StatusText(resp.StatusCode)}
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+{{- end }}
+
+{{- if .HasBinaryResp }}
+func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any) (io.ReadCloser, string, error) {
+	resp, err := _apic.openStream(ctx, c, method, path, hdrs, req)
+	if err != nil {
+		return nil, "", err
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+{{- end }}
+
+{{- if .HasSSE }}
+func (_apicRuntime) scanSSE(r io.Reader, onData func([]byte) bool) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	var dataBuf bytes.Buffer
+	flush := func() (done, cont bool) {
+		if dataBuf.Len() == 0 {
+			return false, true
+		}
+		payload := bytes.TrimSpace(dataBuf.Bytes())
+		if bytes.Equal(payload, []byte("[DONE]")) {
+			dataBuf.Reset()
+			return true, false
+		}
+		cp := append([]byte(nil), payload...)
+		dataBuf.Reset()
+		return false, onData(cp)
+	}
+	for sc.Scan() {
+		line := strings.TrimSuffix(sc.Text(), "\r")
+		if line == "" {
+			done, cont := flush()
+			if done || !cont {
+				return nil
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "data:"); ok {
+			rest = strings.TrimPrefix(rest, " ")
+			if dataBuf.Len() > 0 {
+				dataBuf.WriteByte('\n')
+			}
+			dataBuf.WriteString(rest)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	_, _ = flush()
+	return nil
+}
+{{- end }}
+
+{{- if .HasNDJSON }}
+func (_apicRuntime) scanNDJSON(r io.Reader, onLine func([]byte) bool) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if !onLine(line) {
+			return nil
+		}
+	}
+	return sc.Err()
+}
+{{- end }}
+{{- end }}

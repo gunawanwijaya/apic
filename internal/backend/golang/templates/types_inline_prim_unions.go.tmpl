@@ -1,0 +1,66 @@
+{{ define "types_inline_prim_unions" -}}
+{{ range .InlineUnions -}}
+{{- $iu := . -}}
+{{- if not $iu.AllRefs -}}
+type {{ $iu.Name }} struct {
+{{- range $iu.Branches }}
+	{{ .FieldName }} *{{ .GoType }}
+{{- end }}
+}
+
+func (u {{ $iu.Name }}) MarshalJSON() ([]byte, error) {
+{{- range $iu.Branches }}
+	if u.{{ .FieldName }} != nil {
+		return json.Marshal(u.{{ .FieldName }})
+	}
+{{- end }}
+	return []byte("null"), nil
+}
+
+func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+{{- range $iu.Branches }}
+{{- if .PrefixCond }}
+	if {{ .PrefixCond }} {
+		var v {{ .GoType }}
+		if err := json.Unmarshal(trimmed, &v); err == nil {
+			u.{{ .FieldName }} = &v
+			return nil
+		}
+	}
+{{- end }}
+{{- end }}
+	return fmt.Errorf("cannot unmarshal %s into {{ $iu.Name }}", string(trimmed))
+}
+{{- if $iu.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (u {{ $iu.Name }}) _hasUpload() bool {
+{{ $iu.HasUploadBody }}
+}
+{{- if $iu.HasDirectFile }}
+
+func (u {{ $iu.Name }}) _directUpload() (InputFile, bool) {
+	if u.{{ $iu.DirectFileField }} != nil && u.{{ $iu.DirectFileField }}.Reader != nil {
+		return *u.{{ $iu.DirectFileField }}, true
+	}
+	return InputFile{}, false
+}
+{{- end }}
+
+func (u {{ $iu.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $iu.Name }} {
+{{ $iu.HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (u *{{ $iu.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ $iu.BindBody }}
+}
+{{- end }}
+{{- end }}
+
+{{ end -}}
+{{ end -}}
+{{- end }}

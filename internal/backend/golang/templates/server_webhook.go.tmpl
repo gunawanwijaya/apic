@@ -1,0 +1,41 @@
+{{ define "server_webhook" -}}
+{{- if .EnableWebhook }}
+func (_apicRuntime) handleWebhook(s *Server, mux *http.ServeMux, pattern string, fn func(*http.Request) error) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if err := fn(r); err != nil {
+			_apic.writeServerError(s, w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+func (_apicRuntime) decodeWebhookRequest(r *http.Request, headerName, secretToken string, dst any) error {
+{{- if .HasWebhookSecret }}
+	if headerName != "" && secretToken != "" {
+		got := r.Header.Get(headerName)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) != 1 {
+			return &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
+		}
+	}
+{{- else }}
+	_, _ = headerName, secretToken
+{{- end }}
+	if r.Body == nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "empty webhook body"}
+	}
+	defer r.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	if err != nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "invalid webhook payload"}
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "empty webhook body"}
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return &APIError{ErrorCode: http.StatusBadRequest, Description: "invalid webhook payload"}
+	}
+	return nil
+}
+{{- end }}
+{{- end }}

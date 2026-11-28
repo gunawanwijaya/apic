@@ -1,0 +1,172 @@
+{{ define "types_unions" -}}
+{{ range .Schemas -}}
+{{- if .Union -}}
+{{- $u := .Union -}}
+{{- range $u.DefinedTypes }}
+type {{ .TypeName }} {{ .UnderlyingType }}
+{{- if .HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (v {{ .TypeName }}) _hasUpload() bool {
+{{ .HasUploadBody }}
+}
+
+func (v {{ .TypeName }}) _hoistUpload(parts *[]_apicUploadPart) {{ .TypeName }} {
+{{ .HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (v *{{ .TypeName }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ .BindBody }}
+}
+{{- end }}
+{{- end }}
+{{ end -}}
+{{- if $u.Doc }}
+// {{ $u.Name }}: {{ $u.Doc }}
+{{- end }}
+type {{ $u.Name }} struct {
+	Value {{ $u.VariantIface }}
+	Raw   json.RawMessage
+}
+
+type {{ $u.VariantIface }} interface {
+	{{ $u.MarkerMethod }}() string
+}
+
+{{ range $u.Variants -}}
+func ({{ .TypeName }}) {{ $u.MarkerMethod }}() string { return {{ printf "%q" .Tag }} }
+{{ end }}
+func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
+	if _apic.isNilVariant(u.Value) {
+		return _apic.marshalRawOrNull(u.Raw)
+	}
+	return _apic.marshalVariant(u.Value, {{ printf "%q" $u.DiscriminatorProp }}, u.Value.{{ $u.MarkerMethod }}())
+}
+
+func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
+{{- if $u.DefinedTypes }}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	u.Raw = append(u.Raw[:0], trimmed...)
+{{- range $u.DefinedTypes }}
+{{- if .PrefixCond }}
+	if {{ .PrefixCond }} {
+		var v {{ .TypeName }}
+		if err := json.Unmarshal(trimmed, &v); err == nil {
+			u.Value = v
+			return nil
+		}
+	}
+{{- end }}
+{{- end }}
+{{- if or $u.DiscriminatorProp $u.ConstRule $u.OverlapCases }}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("cannot unmarshal %s into {{ $u.Name }}", string(trimmed))
+	}
+{{- else }}
+	return fmt.Errorf("cannot unmarshal %s into {{ $u.Name }}", string(trimmed))
+{{- end }}
+{{- end }}
+{{- if $u.DiscriminatorProp }}
+	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
+		switch tag {
+{{- range $u.DiscriminatorCases }}
+		case {{ printf "%q" .Tag }}:
+			return &{{ .TypeName }}{}
+{{- end }}
+		default:
+			return nil
+		}
+	})
+{{- else if $u.ConstRule }}
+{{- if not $u.DefinedTypes }}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	u.Raw = append(u.Raw[:0], trimmed...)
+	if trimmed[0] != '{' {
+		return nil
+	}
+{{- end }}
+	var peek struct {
+		Field *int64 `json:{{ printf "%q" $u.ConstRule.JSONField }}`
+	}
+	if err := json.Unmarshal(trimmed, &peek); err != nil {
+		return err
+	}
+	if peek.Field != nil && *peek.Field == {{ $u.ConstRule.ConstValue }} {
+		var v {{ $u.ConstRule.MatchedVariant }}
+		if err := json.Unmarshal(trimmed, &v); err != nil {
+			return err
+		}
+		u.Value = v
+		return nil
+	}
+	var v {{ $u.ConstRule.OtherVariant }}
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	u.Value = v
+	return nil
+{{- else if $u.OverlapCases }}
+	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
+{{- range $u.OverlapCases }}
+		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
+{{- end }}
+	})
+{{- end }}
+}
+{{- if $u.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (u {{ $u.Name }}) _hasUpload() bool {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		return v._hasUpload()
+	case *{{ . }}:
+		return v != nil && v._hasUpload()
+{{- end }}
+	}
+	return false
+}
+
+func (u {{ $u.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $u.Name }} {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		if v._hasUpload() {
+			u.Value = v._hoistUpload(parts)
+		}
+	case *{{ . }}:
+		if v != nil && v._hasUpload() {
+			h := (*v)._hoistUpload(parts)
+			u.Value = &h
+		}
+{{- end }}
+	}
+	return u
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (u *{{ $u.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		v._bindAttachments(open)
+		u.Value = v
+	case *{{ . }}:
+		if v != nil {
+			v._bindAttachments(open)
+		}
+{{- end }}
+	}
+}
+{{- end }}
+{{- end }}
+
+{{ end -}}
+{{ end -}}
+{{- end }}

@@ -1,0 +1,81 @@
+{{ define "server_routes" -}}
+// NewServer constructs an http.Handler with all enabled routes pre-registered.
+func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
+	s := &Server{}
+{{- if .EnableServer }}
+	if len(impl) > 0 && impl[0] != nil {
+{{- range .Methods }}
+		s.{{ .GoName }}(impl[0].{{ .GoName }})
+{{- end }}
+	}
+{{- end }}
+	mux := http.NewServeMux()
+{{- if .EnableServer }}
+{{- range .Methods }}
+{{- $pat := printf "%s %s" .HTTPMethod .Path -}}
+{{- if $.ServerSpec.HasPathToken }}{{ $pat = printf "%s /{authSegment}%s" .HTTPMethod .Path }}{{ end }}
+{{- $errRet := "nil, " -}}
+{{- if .StreamMode }}{{ $errRet = "" }}{{ else if .ResponseBinary }}{{ $errRet = "nil, \"\", " }}{{ end }}
+{{- if .StreamMode }}
+	_apic.handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8", true{{ else }}"application/x-ndjson", false{{ end }}, func(r *http.Request, emit func(any) error) error {
+{{- else if .ResponseBinary }}
+	_apic.handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request) (io.ReadCloser, string, error) {
+{{- else }}
+	_apic.handle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, func(r *http.Request) (any, error) {
+{{- end }}
+		hp := s.h{{ .GoName }}.Load()
+		if hp == nil {
+			return {{ $errRet }}_apic.unimpl({{ printf "%q" .OperationID }})
+		}
+		var req {{ .RequestType }}
+{{ template "server_route_params" . }}
+{{- if .StreamMode }}
+		for ev, err := range (*hp)(r.Context(), req) {
+			if err != nil {
+				return err
+			}
+{{- if .ResponseEmbedded }}
+			if err := emit(ev); err != nil {
+				return err
+			}
+{{- else }}
+			if err := emit(ev.Result); err != nil {
+				return err
+			}
+{{- end }}
+		}
+		return nil
+{{- else if .ResponseBinary }}
+		resp, err := (*hp)(r.Context(), req)
+		return resp.Body, resp.ContentType, err
+{{- else if .ResponseEmpty }}
+		_, err := (*hp)(r.Context(), req)
+		return nil, err
+{{- else if .ResponseEmbedded }}
+		return (*hp)(r.Context(), req)
+{{- else }}
+		resp, err := (*hp)(r.Context(), req)
+		return resp.Result, err
+{{- end }}
+	})
+{{- end }}
+{{- end }}
+{{- if .EnableWebhook }}
+{{- range .Webhooks }}
+	_apic.handleWebhook(s, mux, {{ printf "%q" (printf "POST %s" .Path) }}, func(r *http.Request) error {
+		slot := s.wh{{ .GoName }}.Load()
+		if slot == nil {
+			return _apic.unimpl({{ printf "%q" .OperationID }})
+		}
+		var evt {{ .PayloadType }}
+		if err := _apic.decodeWebhookRequest(r, {{ printf "%q" .SecretHeader }}, slot.secret, &evt); err != nil {
+			return err
+		}
+		return slot.fn(r.Context(), &evt)
+	})
+{{- end }}
+{{- end }}
+	s._handler = mux
+	return s
+}
+{{- end }}

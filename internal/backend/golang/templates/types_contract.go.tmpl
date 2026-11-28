@@ -1,0 +1,54 @@
+{{ define "types_contract" -}}
+{{ range .Methods -}}
+type {{ .RequestType }} struct {
+{{- range .RequestFields }}
+	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
+{{- end }}
+}
+{{- if .HasUpload }}
+{{- if $.EnableClient }}
+func (r {{ .RequestType }}) _hasUpload() bool {
+{{ .HasUploadBody }}
+}
+
+func (r {{ .RequestType }}) _writeMultipart(mw *multipart.Writer) error {
+{{ .WriteMultipartBody }}
+}
+{{- end }}
+{{- if $.EnableServer }}
+func (r *{{ .RequestType }}) _decodeMultipart(mp *_apicMultipartFiles) error {
+{{ .DecodeMultipartBody }}
+}
+{{- end }}
+{{- end }}
+
+{{- if .ResponseBinary }}
+type {{ .ResponseType }} struct {
+	Body        io.ReadCloser
+	ContentType string
+}
+{{- else if .ResponseEmpty }}
+type {{ .ResponseType }} struct {
+}
+{{- else if .ResponseEmbedded }}
+type {{ .ResponseType }} struct {
+	{{ .ResponseGoType }}
+}
+{{- else }}
+type {{ .ResponseType }} struct {
+	Result {{ .ResponseGoType }}
+}
+{{- end }}
+
+{{ end -}}
+// API defines the symmetric contract implemented by *Client, server implementations, and mocks.
+type API interface {
+{{- range .Methods }}
+{{- if .StreamMode }}
+	{{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error]
+{{- else }}
+	{{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)
+{{- end }}
+{{- end }}
+}
+{{- end }}

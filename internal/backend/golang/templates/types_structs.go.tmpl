@@ -1,0 +1,34 @@
+{{ define "types_structs" -}}
+{{ range .Schemas -}}
+{{- if .Struct -}}
+{{- if .Struct.Doc }}
+// {{ .Struct.Name }}: {{ .Struct.Doc }}
+{{- end }}
+type {{ .Struct.Name }} struct {
+{{- range .Struct.Embeds }}
+	{{ . }}
+{{- end }}
+{{- range .Struct.Fields }}
+	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
+{{- end }}
+}
+{{- if .Struct.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (s {{ .Struct.Name }}) _hasUpload() bool {
+{{ .Struct.HasUploadBody }}
+}
+
+func (s {{ .Struct.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ .Struct.Name }} {
+{{ .Struct.HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (s *{{ .Struct.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ .Struct.BindBody }}
+}
+{{- end }}
+{{- end }}
+
+{{ end -}}
+{{ end -}}
+{{- end }}

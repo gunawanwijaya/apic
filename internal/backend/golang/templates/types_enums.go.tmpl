@@ -1,0 +1,20 @@
+{{ define "types_enums" -}}
+{{ range .Schemas -}}
+{{- if .Enum -}}
+{{- $ev := .Enum -}}
+{{- if $ev.Doc }}
+// {{ $ev.Name }}: {{ $ev.Doc }}
+{{- end }}
+type {{ $ev.Name }} {{ $ev.GoType }}
+{{- if $ev.Consts }}
+
+const (
+{{- range $ev.Consts }}
+	{{ .ConstName }} {{ $ev.Name }} = {{ .Literal }}
+{{- end }}
+)
+{{- end }}
+
+{{ end -}}
+{{ end -}}
+{{- end }}

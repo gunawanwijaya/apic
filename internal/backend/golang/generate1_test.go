@@ -1,0 +1,223 @@
+package golang_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gunawanwijaya/apic/internal/backend/golang"
+	"github.com/gunawanwijaya/apic/internal/openapi"
+)
+
+func TestModularComponentsOmitzeroAndHardenedServer(t *testing.T) {
+	doc := &openapi.Document{
+		OpenAPI: "3.1.0",
+		Info:    openapi.Info{Title: "Billing API", Version: "1.0.0"},
+		Servers: []openapi.Server{{URL: "http://{region}.billing.local/v1"}},
+		Paths: map[string]*openapi.PathItem{
+			"/invoices": {
+				Post: &openapi.Operation{
+					OperationID: "createInvoice",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"application/json": {
+								Schema: &openapi.Schema{
+									Type:     "object",
+									Required: []string{"amount"},
+									Properties: map[string]*openapi.Schema{
+										"amount": {Type: "integer", Format: "int64"},
+										"tags":   {Type: "array", Items: &openapi.Schema{Type: "string"}},
+									},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": {
+							Description: "OK",
+							Content: map[string]*openapi.MediaType{
+								"application/json": {Schema: &openapi.Schema{Ref: "#/components/schemas/Invoice"}},
+							},
+						},
+					},
+				},
+			},
+		},
+		Webhooks: map[string]*openapi.PathItem{
+			"invoicePaid": {
+				Post: &openapi.Operation{
+					OperationID: "onInvoicePaid",
+					Parameters:  []openapi.Parameter{{Name: "X-Webhook-Secret", In: "header", Schema: &openapi.Schema{Type: "string"}}},
+					RequestBody: &openapi.RequestBody{
+						Content: map[string]*openapi.MediaType{
+							"application/json": {Schema: &openapi.Schema{Ref: "#/components/schemas/InvoiceEvent"}},
+						},
+					},
+				},
+			},
+		},
+		Components: &openapi.Components{
+			Schemas: map[string]*openapi.Schema{
+				"Invoice": {
+					Type:       "object",
+					Required:   []string{"id"},
+					Properties: map[string]*openapi.Schema{"id": {Type: "string"}},
+				},
+				"InvoiceEvent": {
+					Type:       "object",
+					Required:   []string{"event_id"},
+					Properties: map[string]*openapi.Schema{"event_id": {Type: "string"}},
+				},
+			},
+		},
+	}
+
+	contractCode, err := golang.Generate(doc, golang.Options{Package: "contract", Components: map[string]bool{"none": true}})
+	if err != nil {
+		t.Fatalf("contract-only: %v", err)
+	}
+	if strings.Contains(string(contractCode), `"net/http"`) || strings.Contains(string(contractCode), "NewServer") {
+		t.Fatalf("unexpected transport code in contract-only:\n%s", contractCode)
+	}
+
+	clientOnly, err := golang.Generate(doc, golang.Options{Package: "clientonly", Components: map[string]bool{"client": true}})
+	if err != nil {
+		t.Fatalf("client-only: %v", err)
+	}
+	serverOnly, err := golang.Generate(doc, golang.Options{Package: "serveronly", Components: map[string]bool{"server": true}})
+	if err != nil {
+		t.Fatalf("server-only: %v", err)
+	}
+	webhookOnly, err := golang.Generate(doc, golang.Options{Package: "webhookonly", Components: map[string]bool{"webhook": true}})
+	if err != nil {
+		t.Fatalf("webhook-only: %v", err)
+	}
+	fullCode, err := golang.Generate(doc, golang.Options{Package: "billing"})
+	if err != nil {
+		t.Fatalf("full: %v", err)
+	}
+
+	tmp := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module example.com/billing\n\ngo 1.26\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "billing_gen.go"), fullCode, 0o644)
+	for pkg, src := range map[string][]byte{
+		"contract":    contractCode,
+		"clientonly":  clientOnly,
+		"serveronly":  serverOnly,
+		"webhookonly": webhookOnly,
+	} {
+		_ = os.MkdirAll(filepath.Join(tmp, pkg), 0o755)
+		_ = os.WriteFile(filepath.Join(tmp, pkg, pkg+"_gen.go"), src, 0o644)
+	}
+
+	testCode := `package billing_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"example.com/billing"
+	_ "example.com/billing/clientonly"
+	_ "example.com/billing/contract"
+	_ "example.com/billing/serveronly"
+	_ "example.com/billing/webhookonly"
+)
+
+func TestOmitzeroSlicesHostVarsAndErrorHandling(t *testing.T) {
+	// 1. omitzero: nil slice omits field, non-nil empty slice []string{} marshals as []
+	rawNil, err := json.Marshal(billing.CreateInvoiceRequest{Amount: 100, Tags: nil})
+	if err != nil || strings.Contains(string(rawNil), "tags") {
+		t.Fatalf("expected nil Tags to be omitted, got %s (err=%v)", rawNil, err)
+	}
+	rawEmpty, err := json.Marshal(billing.CreateInvoiceRequest{Amount: 100, Tags: []string{}})
+	if err != nil || !strings.Contains(string(rawEmpty), "\"tags\":[]") {
+		t.Fatalf("expected empty Tags slice to encode as [], got %s (err=%v)", rawEmpty, err)
+	}
+
+	// 2. Host variable substitution + wrapped APIError + OnError 500 hook + race-free Server
+	var logged500 error
+	srv := billing.NewServer().
+		OnError(func(_ *http.Request, err error) {
+			logged500 = err
+		}).
+		CreateInvoice(func(_ context.Context, req billing.CreateInvoiceRequest) (billing.CreateInvoiceResponse, error) {
+			if req.Amount == 422 {
+				return billing.CreateInvoiceResponse{}, fmt.Errorf("validation: %w", &billing.APIError{
+					ErrorCode:   http.StatusUnprocessableEntity,
+					Description: "invalid amount",
+				})
+			}
+			if req.Amount == 500 {
+				return billing.CreateInvoiceResponse{}, errors.New("db connection lost")
+			}
+			return billing.CreateInvoiceResponse{Invoice: billing.Invoice{ID: "inv_1"}}, nil
+		})
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	hc := ts.Client()
+	hc.Transport = billing.ServerVarTransport{
+		Base: hc.Transport,
+		Vars: map[string]string{"region": strings.TrimPrefix(ts.URL, "http://")},
+	}
+	cli := billing.NewClient(hc)
+	cli.BaseURL = "http://{region}"
+
+	// Success over host-templated BaseURL
+	inv, err := cli.CreateInvoice(context.Background(), billing.CreateInvoiceRequest{Amount: 5000, Tags: []string{}})
+	if err != nil || inv.ID != "inv_1" {
+		t.Fatalf("CreateInvoice failed: inv=%+v err=%v", inv, err)
+	}
+
+	// Wrapped *APIError preserves 422 via errors.As without firing OnError
+	_, err = cli.CreateInvoice(context.Background(), billing.CreateInvoiceRequest{Amount: 422})
+	var apiErr *billing.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusUnprocessableEntity || logged500 != nil {
+		t.Fatalf("expected 422 APIError and nil logged500, got err=%v logged500=%v", err, logged500)
+	}
+
+	// Plain error triggers OnError and masks wire description as 500
+	_, err = cli.CreateInvoice(context.Background(), billing.CreateInvoiceRequest{Amount: 500})
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusInternalServerError || logged500 == nil {
+		t.Fatalf("expected 500 APIError and OnError callback, got err=%v logged500=%v", err, logged500)
+	}
+
+	// Concurrent handler re-wiring while requests are in flight (-race check)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			srv.Webhook("s3cr3t", func(_ context.Context, _ *billing.InvoiceEvent) error { return nil })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader("{\"event_id\":\"ev_1\"}"))
+			req.Header.Set("X-Webhook-Secret", "s3cr3t")
+			srv.ServeHTTP(rec, req)
+		}
+	}()
+	wg.Wait()
+}
+`
+	_ = os.WriteFile(filepath.Join(tmp, "billing_test.go"), []byte(testCode), 0o644)
+	cmd := exec.Command("go", "test", "-race", "./...")
+	cmd.Dir = tmp
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("SDK test failed: %v\n%s", err, string(out))
+	}
+}

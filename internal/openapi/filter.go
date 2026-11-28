@@ -120,6 +120,7 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			for _, mt := range resp.Content {
 				if mt != nil {
 					visitSchema(mt.Schema)
+					visitSchema(mt.ItemSchema)
 				}
 			}
 		}

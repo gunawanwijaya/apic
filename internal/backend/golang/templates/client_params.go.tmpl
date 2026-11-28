@@ -1,0 +1,43 @@
+{{ define "client_params" -}}
+{{- if or .PathParams .QueryParams }}
+	reqPath := {{ printf "%q" .Path }}
+{{- range .PathParams }}
+	reqPath = strings.ReplaceAll(reqPath, {{ printf "%q" (printf "{%s}" .WireName) }}, {{ .FormatPathValue (printf "req.%s" .GoName) }})
+{{- end }}
+{{- if .QueryParams }}
+	q := make(url.Values)
+{{- range .QueryParams }}
+{{- if .IsSlice }}
+	for _, item := range req.{{ .GoName }} {
+		q.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
+	}
+{{- else if .Required }}
+	q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else }}
+	if req.{{ .GoName }} != nil {
+		q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
+	}
+{{- end }}
+{{- end }}
+	if len(q) > 0 {
+		reqPath += "?" + q.Encode()
+	}
+{{- end }}
+{{- end }}
+{{- if .HeaderParams }}
+	hdrs := make(http.Header)
+{{- range .HeaderParams }}
+{{- if .IsSlice }}
+	for _, item := range req.{{ .GoName }} {
+		hdrs.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
+	}
+{{- else if .Required }}
+	hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else }}
+	if req.{{ .GoName }} != nil {
+		hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
+	}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

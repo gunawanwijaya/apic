@@ -14,7 +14,28 @@ import (
 )
 {{- end }}
 
-{{ template "types" . }}
-{{ if .EnableClient }}{{ template "client" . }}{{ end }}
-{{ if or .EnableServer .EnableWebhook }}{{ template "server" . }}{{ end }}
+{{ template "types_runtime" . }}
+{{ template "types_union_marshal" . }}
+{{ template "types_union_unmarshal" . }}
+{{ template "types_enums" . }}
+{{ template "types_structs" . }}
+{{ template "types_unions" . }}
+{{ template "types_inline_ref_unions" . }}
+{{ template "types_inline_prim_unions" . }}
+{{ template "types_contract" . }}
+{{- if .EnableClient }}
+{{ template "client_core" . }}
+{{ template "client_stream" . }}
+{{ template "client_multipart" . }}
+{{ template "client_methods" . }}
+{{- end }}
+{{- if or .EnableServer .EnableWebhook }}
+{{ template "server_core" . }}
+{{ template "server_stream" . }}
+{{ template "server_webhook" . }}
+{{ template "server_struct" . }}
+{{ template "server_routes" . }}
+{{ template "server_multipart" . }}
+{{ template "server_writers" . }}
+{{- end }}
 {{- end }}

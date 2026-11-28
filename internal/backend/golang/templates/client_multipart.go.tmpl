@@ -1,0 +1,73 @@
+{{ define "client_multipart" -}}
+{{- if .HasUpload }}
+type _apicMultipartPayload interface {
+	_hasUpload() bool
+	_writeMultipart(mw *multipart.Writer) error
+}
+
+func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
+	if params == nil {
+		return nil, "", nil
+	}
+	if mp, ok := params.(_apicMultipartPayload); ok && mp._hasUpload() {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			err := mp._writeMultipart(mw)
+			if closeErr := mw.Close(); err == nil {
+				err = closeErr
+			}
+			_ = pw.CloseWithError(err)
+		}()
+		return pr, ct, nil
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, "", err
+	}
+	return bytes.NewReader(raw), "application/json", nil
+}
+
+func (_apicRuntime) writeFormFile(mw *multipart.Writer, field string, f InputFile) error {
+	name := f.Filename
+	if name == "" {
+		name = field
+	}
+	fw, err := mw.CreateFormFile(field, name)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(fw, f.Reader)
+	return err
+}
+
+func (_apicRuntime) writeMultipartJSON(mw *multipart.Writer, field string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return mw.WriteField(field, s)
+		}
+	}
+	return mw.WriteField(field, string(raw))
+}
+{{- else }}
+func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
+	if params == nil {
+		return nil, "", nil
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, "", err
+	}
+	return bytes.NewReader(raw), "application/json", nil
+}
+{{- end }}
+{{- end }}

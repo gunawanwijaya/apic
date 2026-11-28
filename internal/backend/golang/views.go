@@ -1,0 +1,197 @@
+package golang
+
+import (
+	"fmt"
+)
+
+type serverSpecView struct {
+	DefaultBaseURL string
+	HasPathToken   bool
+	SegmentPrefix  string
+	Variables      []string
+}
+
+type envelopeView struct {
+	ErrorPrefix      string
+	OKField          string
+	ResultField      string
+	ErrorCodeField   string
+	DescriptionField string
+	ParametersField  string
+	ParametersType   string
+}
+
+type webhookView struct {
+	GoName       string
+	OperationID  string
+	Path         string
+	PayloadType  string
+	SecretHeader string
+}
+
+type enumConstView struct {
+	ConstName string
+	Literal   string
+}
+
+type enumView struct {
+	Name   string
+	Doc    string
+	GoType string
+	Consts []enumConstView
+}
+
+type schemaView struct {
+	Struct *structView
+	Enum   *enumView
+	Union  *unionView
+}
+
+type structView struct {
+	Name          string
+	Doc           string
+	Embeds        []string
+	Fields        []fieldView
+	HasFile       bool
+	HasUploadBody string
+	HoistBody     string
+	BindBody      string
+}
+
+type fieldView struct {
+	Name    string
+	Type    string
+	JSONTag string
+}
+
+type definedVariantView struct {
+	TypeName       string
+	UnderlyingType string
+	PrefixCond     string
+	HasFile        bool
+	HasUploadBody  string
+	HoistBody      string
+	BindBody       string
+}
+
+type unionView struct {
+	Name               string
+	Doc                string
+	VariantIface       string
+	MarkerMethod       string
+	DefinedTypes       []definedVariantView
+	Variants           []variantTagView
+	DiscriminatorProp  string
+	DiscriminatorCases []discriminatorCase
+	ConstRule          *constUnionView
+	OverlapCases       []overlapCase
+	HasFile            bool
+	FileVariants       []string
+}
+
+type constUnionView struct {
+	JSONField      string
+	ConstValue     int64
+	MatchedVariant string
+	OtherVariant   string
+}
+
+type variantTagView struct {
+	TypeName string
+	Tag      string
+}
+
+type inlineUnionView struct {
+	Name               string
+	AllRefs            bool
+	VariantIface       string
+	MarkerMethod       string
+	DefinedTypes       []definedVariantView
+	Variants           []variantTagView
+	DiscriminatorProp  string
+	DiscriminatorCases []discriminatorCase
+	OverlapCases       []overlapCase
+	Branches           []inlineBranchView
+	HasFile            bool
+	FileVariants       []string
+	HasDirectFile      bool
+	DirectFileField    string
+	StringField        string
+	HasUploadBody      string
+	HoistBody          string
+	BindBody           string
+}
+
+type inlineBranchView struct {
+	FieldName  string
+	GoType     string
+	PrefixCond string
+}
+
+type paramView struct {
+	WireName   string
+	GoName     string
+	ScalarType string
+	GoType     string
+	Required   bool
+	IsSlice    bool
+}
+
+func (p paramView) FormatValue(expr string) string {
+	switch p.ScalarType {
+	case "int64":
+		return fmt.Sprintf("strconv.FormatInt(%s, 10)", expr)
+	case "float64":
+		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", expr)
+	case "bool":
+		return fmt.Sprintf("strconv.FormatBool(%s)", expr)
+	default:
+		return expr
+	}
+}
+
+func (p paramView) FormatPathValue(expr string) string {
+	if p.ScalarType == "string" {
+		return fmt.Sprintf("url.PathEscape(%s)", expr)
+	}
+	return p.FormatValue(expr)
+}
+
+func (p paramView) ParseHelper() string {
+	switch p.ScalarType {
+	case "int64":
+		return "_apic.parseInt64"
+	case "float64":
+		return "_apic.parseFloat64"
+	case "bool":
+		return "_apic.parseBool"
+	default:
+		return ""
+	}
+}
+
+type methodView struct {
+	HTTPMethod          string
+	Path                string
+	OperationID         string
+	GoName              string
+	Doc                 string
+	SuccessStatus       int
+	HasBody             bool
+	HasUpload           bool
+	HasUploadBody       string
+	WriteMultipartBody  string
+	DecodeMultipartBody string
+	PathParams          []paramView
+	QueryParams         []paramView
+	HeaderParams        []paramView
+	RequestType         string
+	RequestFields       []fieldView
+	ResponseType        string
+	ResponseGoType      string
+	ResponseEmbedded    bool
+	ResponseEmpty       bool
+	ResponseBinary      bool
+	BinaryContentType   string
+	StreamMode          string // "", "sse", or "ndjson"
+}

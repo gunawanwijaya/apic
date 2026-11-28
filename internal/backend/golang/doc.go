@@ -3,7 +3,12 @@
 //
 // Architecture:
 //   - generate.go         : Public Generate entrypoint, import pruning, and embedded template execution.
-//   - emitter.go          : Cycle-safe OpenAPI 3.1 schema, union, server, and method ViewModel builder.
+//   - views.go            : Template ViewModel structs and parameter formatting helpers.
+//   - emitter.go          : Emitter state, cycle detection, and shared schema/parameter helpers.
+//   - build.go            : Top-level schema, struct/allOf, enum, union, and request-body builders.
+//   - schemas.go          : Type resolution, inline oneOf/anyOf unions, and response type mapping.
+//   - methods.go          : Server URL, envelope, webhook, operation, and streaming/binary builders.
+//   - multipart.go        : Compile-time file reachability and zero-reflect multipart codec codegen.
 //   - naming.go           : Go initialisms and deterministic identifier helpers.
 //   - templates/*.go.tmpl : Modular templates for types/API contract, client, server, and webhook emission.
 package golang

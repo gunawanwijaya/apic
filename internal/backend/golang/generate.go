@@ -38,6 +38,10 @@ type templateData struct {
 	HasDiscUnion     bool
 	HasOverlap       bool
 	HasWebhookSecret bool
+	HasStream        bool
+	HasSSE           bool
+	HasNDJSON        bool
+	HasBinaryResp    bool
 	EnableClient     bool
 	EnableServer     bool
 	EnableWebhook    bool
@@ -70,6 +74,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	methods := e.buildMethods()
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
+	hasStream := e.hasSSE || e.hasNDJSON
 
 	inlineUnions := make([]inlineUnionView, 0, len(e.inlineOrder))
 	for _, iu := range e.inlineOrder {
@@ -118,6 +123,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
+			hasStream, e.hasBinaryResp,
 			srvSpec, hasWebhookSecret, e.usesRawJSON, e.needsNetURL, needsClientStrconv, needsServerStrconv,
 		),
 		ServerSpec:       srvSpec,
@@ -131,6 +137,10 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		HasDiscUnion:     hasDisc,
 		HasOverlap:       hasOverlap,
 		HasWebhookSecret: hasWebhookSecret,
+		HasStream:        hasStream,
+		HasSSE:           e.hasSSE,
+		HasNDJSON:        e.hasNDJSON,
+		HasBinaryResp:    e.hasBinaryResp,
 		EnableClient:     enableClient,
 		EnableServer:     enableServer,
 		EnableWebhook:    enableWebhook,
@@ -182,6 +192,7 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
+	hasStream, hasBinaryResp bool,
 	srvSpec serverSpecView,
 	hasWebhookSecret, usesRawJSON, needsNetURL, needsClientStrconv, needsServerStrconv bool,
 ) []string {
@@ -208,6 +219,12 @@ func computeImports(
 		imps["encoding/json"] = true
 		imps["reflect"] = true
 	}
+	if hasStream {
+		imps["iter"] = true
+	}
+	if hasBinaryResp {
+		imps["io"] = true
+	}
 	if enableClient {
 		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http", "strings"} {
 			imps[pkg] = true
@@ -220,6 +237,9 @@ func computeImports(
 		}
 		if hasUpload {
 			imps["mime/multipart"] = true
+		}
+		if hasStream {
+			imps["bufio"] = true
 		}
 	}
 	if enableServer {

@@ -129,7 +129,8 @@ type Response struct {
 }
 
 type MediaType struct {
-	Schema *Schema `json:"schema"`
+	Schema     *Schema `json:"schema,omitempty"`
+	ItemSchema *Schema `json:"itemSchema,omitempty"`
 }
 
 type Components struct {
