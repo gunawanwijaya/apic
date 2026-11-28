@@ -193,8 +193,9 @@ func diffOperations(oldDoc, newDoc *Document, out *[]Change) {
 			})
 		}
 
+		diffOpSecurity(key, oldDoc.Security, oldE.op.Security, newDoc.Security, newE.op.Security, out)
 		diffParams(key, oldE.params, newE.params, out)
-		diffRequestBody(key, oldE.op.RequestBody, newE.op.RequestBody, out)
+		diffRequestBody(key, oldDoc, oldE.op.RequestBody, newDoc, newE.op.RequestBody, out)
 		diffResponses(key, oldE.op.Responses, newE.op.Responses, out)
 	}
 
@@ -208,6 +209,79 @@ func diffOperations(oldDoc, newDoc *Document, out *[]Change) {
 				Detail:   fmt.Sprintf("operation %q added", EffectiveOperationID(newE.method, newE.path, newE.op.OperationID)),
 			})
 		}
+	}
+}
+
+func effectiveSecuritySchemes(docSec []map[string][]string, opSec *[]map[string][]string) (required bool, schemes []string) {
+	var reqs []map[string][]string
+	if opSec != nil {
+		if len(*opSec) == 0 {
+			return false, nil
+		}
+		reqs = *opSec
+	} else if len(docSec) > 0 {
+		reqs = docSec
+	} else {
+		return false, nil
+	}
+	seen := make(map[string]bool)
+	for _, r := range reqs {
+		if len(r) == 0 {
+			return false, nil
+		}
+		for k := range r {
+			if !seen[k] {
+				seen[k] = true
+				schemes = append(schemes, k)
+			}
+		}
+	}
+	if len(schemes) == 0 {
+		return false, nil
+	}
+	sort.Strings(schemes)
+	return true, schemes
+}
+
+func diffOpSecurity(opKey string, oldDocSec []map[string][]string, oldOpSec *[]map[string][]string, newDocSec []map[string][]string, newOpSec *[]map[string][]string, out *[]Change) {
+	oldReq, oldSchemes := effectiveSecuritySchemes(oldDocSec, oldOpSec)
+	newReq, newSchemes := effectiveSecuritySchemes(newDocSec, newOpSec)
+	switch {
+	case !oldReq && newReq:
+		*out = append(*out, Change{
+			Kind:     ChangeModified,
+			Breaking: true,
+			Scope:    "security",
+			Target:   opKey,
+			Detail:   fmt.Sprintf("authentication required (%s)", strings.Join(newSchemes, ", ")),
+		})
+	case oldReq && !newReq:
+		*out = append(*out, Change{
+			Kind:     ChangeModified,
+			Breaking: false,
+			Scope:    "security",
+			Target:   opKey,
+			Detail:   "endpoint became public",
+		})
+	case oldReq && newReq && strings.Join(oldSchemes, "|") != strings.Join(newSchemes, "|"):
+		newSet := make(map[string]bool, len(newSchemes))
+		for _, s := range newSchemes {
+			newSet[s] = true
+		}
+		breaking := false
+		for _, s := range oldSchemes {
+			if !newSet[s] {
+				breaking = true
+				break
+			}
+		}
+		*out = append(*out, Change{
+			Kind:     ChangeModified,
+			Breaking: breaking,
+			Scope:    "security",
+			Target:   opKey,
+			Detail:   fmt.Sprintf("security schemes changed from [%s] to [%s]", strings.Join(oldSchemes, ", "), strings.Join(newSchemes, ", ")),
+		})
 	}
 }
 
@@ -284,19 +358,41 @@ func diffParams(opKey string, oldParams, newParams []Parameter, out *[]Change) {
 	}
 }
 
+func baseMedia(ct string) string {
+	b, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ct)), ";")
+	return strings.TrimSpace(b)
+}
+
+func findMedia(content map[string]*MediaType, target string) *MediaType {
+	if mt := content[target]; mt != nil {
+		return mt
+	}
+	var keys []string
+	for k := range content {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if baseMedia(k) == target && content[k] != nil {
+			return content[k]
+		}
+	}
+	return nil
+}
+
 func primaryBodySchema(rb *RequestBody) *Schema {
 	if rb == nil {
 		return nil
 	}
 	for _, ct := range []string{"application/json", "multipart/form-data"} {
-		if mt := rb.Content[ct]; mt != nil && mt.Schema != nil {
+		if mt := findMedia(rb.Content, ct); mt != nil && mt.Schema != nil {
 			return mt.Schema
 		}
 	}
 	return nil
 }
 
-func diffRequestBody(opKey string, oldRB, newRB *RequestBody, out *[]Change) {
+func diffRequestBody(opKey string, oldDoc *Document, oldRB *RequestBody, newDoc *Document, newRB *RequestBody, out *[]Change) {
 	oldS := primaryBodySchema(oldRB)
 	newS := primaryBodySchema(newRB)
 
@@ -323,9 +419,13 @@ func diffRequestBody(opKey string, oldRB, newRB *RequestBody, out *[]Change) {
 		return
 	}
 
-	if oldS.Ref == "" && newS.Ref == "" && (len(oldS.Properties) > 0 || len(newS.Properties) > 0) {
-		diffObjectProperties("requestBody", opKey, oldS, newS, out)
-		return
+	if oldS.Ref == "" && newS.Ref == "" {
+		oFlat := flattenObjectSchema(oldDoc, oldS)
+		nFlat := flattenObjectSchema(newDoc, newS)
+		if len(oFlat.Properties) > 0 || len(nFlat.Properties) > 0 {
+			diffObjectProperties("requestBody", opKey, oFlat, nFlat, out)
+			return
+		}
 	}
 	oldSig := schemaSignature(oldS)
 	newSig := schemaSignature(newS)
@@ -346,7 +446,7 @@ func primaryResponseInfo(resps map[string]*Response) (code string, ct string, si
 			return c, "envelope", schemaSignature(r.XUnwrapped)
 		}
 		for _, media := range []string{"application/json", "text/event-stream", "application/x-ndjson", "application/ndjson"} {
-			if mt := r.Content[media]; mt != nil {
+			if mt := findMedia(r.Content, media); mt != nil {
 				s := mt.ItemSchema
 				if s == nil {
 					s = mt.Schema
@@ -361,10 +461,11 @@ func primaryResponseInfo(resps map[string]*Response) (code string, ct string, si
 		sort.Strings(cts)
 		if len(cts) > 0 {
 			mt := r.Content[cts[0]]
+			norm := baseMedia(cts[0])
 			if mt != nil {
-				return c, cts[0], schemaSignature(mt.Schema)
+				return c, norm, schemaSignature(mt.Schema)
 			}
-			return c, cts[0], "empty"
+			return c, norm, "empty"
 		}
 		return c, "empty", "empty"
 	}
@@ -437,6 +538,44 @@ func diffWebhooks(oldDoc, newDoc *Document, out *[]Change) {
 	}
 }
 
+func flattenObjectSchema(doc *Document, s *Schema) *Schema {
+	if s == nil || len(s.AllOf) == 0 {
+		return s
+	}
+	props := make(map[string]*Schema)
+	var req []string
+	seen := make(map[string]bool)
+
+	var visit func(sub *Schema)
+	visit = func(sub *Schema) {
+		if sub == nil {
+			return
+		}
+		if sub.Ref != "" && doc != nil && doc.Components != nil {
+			tName := strings.TrimPrefix(sub.Ref, "#/components/schemas/")
+			if seen[tName] {
+				return
+			}
+			seen[tName] = true
+			visit(doc.Components.Schemas[tName])
+			return
+		}
+		for _, part := range sub.AllOf {
+			visit(part)
+		}
+		req = append(req, sub.Required...)
+		for k, v := range sub.Properties {
+			props[k] = v
+		}
+	}
+	visit(s)
+	return &Schema{
+		Type:       "object",
+		Properties: props,
+		Required:   req,
+	}
+}
+
 func diffSchemas(oldDoc, newDoc *Document, out *[]Change) {
 	var oldSchemas, newSchemas map[string]*Schema
 	if oldDoc.Components != nil {
@@ -462,25 +601,23 @@ func diffSchemas(oldDoc, newDoc *Document, out *[]Change) {
 			continue
 		}
 
-		// Union variants (oneOf / anyOf)
 		oldVariants := schemaUnionBranches(os)
 		newVariants := schemaUnionBranches(ns)
 		if len(oldVariants) > 0 || len(newVariants) > 0 {
 			diffUnionVariants(name, oldVariants, newVariants, out)
 		}
 
-		// Enum values
 		if len(os.Enum) > 0 || len(ns.Enum) > 0 {
 			diffEnumValues(name, os.Enum, ns.Enum, out)
 		}
 
-		// Object properties
-		if len(os.Properties) > 0 || len(ns.Properties) > 0 {
-			diffObjectProperties("property", name, os, ns, out)
+		oFlat := flattenObjectSchema(oldDoc, os)
+		nFlat := flattenObjectSchema(newDoc, ns)
+		if len(oFlat.Properties) > 0 || len(nFlat.Properties) > 0 {
+			diffObjectProperties("property", name, oFlat, nFlat, out)
 		}
 
-		// Top-level kind/type change (when scalar/array/map)
-		if len(oldVariants) == 0 && len(newVariants) == 0 && len(os.Properties) == 0 && len(ns.Properties) == 0 {
+		if len(oldVariants) == 0 && len(newVariants) == 0 && len(oFlat.Properties) == 0 && len(nFlat.Properties) == 0 {
 			oldSig := schemaSignature(os)
 			newSig := schemaSignature(ns)
 			if oldSig != newSig {
@@ -508,6 +645,21 @@ func diffSchemas(oldDoc, newDoc *Document, out *[]Change) {
 	}
 }
 
+func isSchemaNullable(s *Schema) bool {
+	if s == nil {
+		return false
+	}
+	if s.Nullable {
+		return true
+	}
+	for _, b := range schemaUnionBranches(s) {
+		if b != nil && b.IsNullOnly() {
+			return true
+		}
+	}
+	return false
+}
+
 func diffObjectProperties(scope, parent string, os, ns *Schema, out *[]Change) {
 	oldReq := make(map[string]bool, len(os.Required))
 	for _, r := range os.Required {
@@ -531,8 +683,8 @@ func diffObjectProperties(scope, parent string, os, ns *Schema, out *[]Change) {
 			})
 			continue
 		}
-		oReq := oldReq[prop] && (op == nil || !op.Nullable)
-		nReq := newReq[prop] && (np == nil || !np.Nullable)
+		oReq := oldReq[prop] && !isSchemaNullable(op)
+		nReq := newReq[prop] && !isSchemaNullable(np)
 		if !oReq && nReq {
 			*out = append(*out, Change{
 				Kind:     ChangeModified,
@@ -565,7 +717,7 @@ func diffObjectProperties(scope, parent string, os, ns *Schema, out *[]Change) {
 
 	for prop, np := range ns.Properties {
 		if _, ok := os.Properties[prop]; !ok {
-			nReq := newReq[prop] && (np == nil || !np.Nullable)
+			nReq := newReq[prop]
 			detail := fmt.Sprintf("optional property added (%s)", schemaSignature(np))
 			if nReq {
 				detail = fmt.Sprintf("required property added (%s)", schemaSignature(np))
@@ -707,29 +859,40 @@ func schemaUnionBranches(s *Schema) []*Schema {
 }
 
 func schemaSignature(s *Schema) string {
-	if s == nil {
+	if s == nil || s.IsTrue() {
 		return "any"
 	}
+	if s.IsFalse() {
+		return "never"
+	}
+	if s.IsNullOnly() {
+		return "null"
+	}
 	var base string
+	hasNull := s.Nullable
 	switch {
 	case s.Ref != "":
 		base = strings.TrimPrefix(s.Ref, "#/components/schemas/")
 	case s.XKind == "file":
 		base = "file"
-	case len(s.OneOf) > 0:
-		parts := make([]string, len(s.OneOf))
-		for i, b := range s.OneOf {
-			parts[i] = schemaSignature(b)
+	case len(s.OneOf) > 0 || len(s.AnyOf) > 0:
+		branches := schemaUnionBranches(s)
+		var parts []string
+		for _, b := range branches {
+			if b != nil && b.IsNullOnly() {
+				hasNull = true
+				continue
+			}
+			parts = append(parts, schemaSignature(b))
 		}
 		sort.Strings(parts)
-		base = "oneOf(" + strings.Join(parts, "|") + ")"
-	case len(s.AnyOf) > 0:
-		parts := make([]string, len(s.AnyOf))
-		for i, b := range s.AnyOf {
-			parts[i] = schemaSignature(b)
+		if len(parts) == 1 {
+			base = parts[0]
+		} else if len(s.OneOf) > 0 {
+			base = "oneOf(" + strings.Join(parts, "|") + ")"
+		} else {
+			base = "anyOf(" + strings.Join(parts, "|") + ")"
 		}
-		sort.Strings(parts)
-		base = "anyOf(" + strings.Join(parts, "|") + ")"
 	case len(s.AllOf) > 0:
 		parts := make([]string, len(s.AllOf))
 		for i, b := range s.AllOf {
@@ -739,7 +902,7 @@ func schemaSignature(s *Schema) string {
 		base = "allOf(" + strings.Join(parts, "&") + ")"
 	case s.Type == "array":
 		base = "[]" + schemaSignature(s.Items)
-	case s.AdditionalProperties != nil:
+	case s.AdditionalProperties != nil && !s.AdditionalProperties.IsFalse():
 		base = "map[string]" + schemaSignature(s.AdditionalProperties)
 	case s.Type != "":
 		base = s.Type
@@ -749,7 +912,7 @@ func schemaSignature(s *Schema) string {
 	default:
 		base = "any"
 	}
-	if s.Nullable {
+	if hasNull {
 		return base + "|null"
 	}
 	return base

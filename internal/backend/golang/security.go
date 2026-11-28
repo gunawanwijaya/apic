@@ -87,7 +87,7 @@ func (e *emitter) resolveMethodSecurity(op *openapi.Operation, supported map[str
 	} else if len(e.doc.Security) > 0 {
 		reqs = e.doc.Security
 	} else {
-		return true, nil
+		return false, nil
 	}
 
 	seen := make(map[string]bool)

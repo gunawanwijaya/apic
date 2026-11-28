@@ -143,29 +143,45 @@ type paramView struct {
 	WireName   string
 	GoName     string
 	ScalarType string
+	ElemType   string
 	GoType     string
 	Required   bool
 	IsSlice    bool
 }
 
+func (p paramView) scalarExpr(expr string) string {
+	if p.ElemType != "" && p.ElemType != p.ScalarType {
+		return fmt.Sprintf("%s(%s)", p.ScalarType, expr)
+	}
+	return expr
+}
+
 func (p paramView) FormatValue(expr string) string {
+	se := p.scalarExpr(expr)
 	switch p.ScalarType {
 	case "int64":
-		return fmt.Sprintf("strconv.FormatInt(%s, 10)", expr)
+		return fmt.Sprintf("strconv.FormatInt(%s, 10)", se)
 	case "float64":
-		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", expr)
+		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", se)
 	case "bool":
-		return fmt.Sprintf("strconv.FormatBool(%s)", expr)
+		return fmt.Sprintf("strconv.FormatBool(%s)", se)
 	default:
-		return expr
+		return se
 	}
 }
 
 func (p paramView) FormatPathValue(expr string) string {
 	if p.ScalarType == "string" {
-		return fmt.Sprintf("url.PathEscape(%s)", expr)
+		return fmt.Sprintf("url.PathEscape(%s)", p.scalarExpr(expr))
 	}
 	return p.FormatValue(expr)
+}
+
+func (p paramView) WrapParsed(expr string) string {
+	if p.ElemType != "" && p.ElemType != p.ScalarType {
+		return fmt.Sprintf("%s(%s)", p.ElemType, expr)
+	}
+	return expr
 }
 
 func (p paramView) ParseHelper() string {

@@ -9,7 +9,7 @@ func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) 
 	hasFileSchema := false
 	if e.doc.Components != nil {
 		for _, s := range e.doc.Components.Schemas {
-			if s.XKind == "file" {
+			if s != nil && s.XKind == "file" {
 				hasFileSchema = true
 				break
 			}
@@ -25,11 +25,20 @@ func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) 
 		changed = false
 		for i := range schemas {
 			if st := schemas[i].Struct; st != nil && !fileTypes[st.Name] {
-				for _, f := range st.Fields {
-					if fileTypes[stripTypeModifiers(f.Type)] {
+				for _, emb := range st.Embeds {
+					if fileTypes[emb] {
 						fileTypes[st.Name] = true
 						changed = true
 						break
+					}
+				}
+				if !fileTypes[st.Name] {
+					for _, f := range st.Fields {
+						if fileTypes[stripTypeModifiers(f.Type)] {
+							fileTypes[st.Name] = true
+							changed = true
+							break
+						}
 					}
 				}
 			}
@@ -133,6 +142,13 @@ func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) 
 			st.HasFile = true
 			var hasBuf, hoistBuf, bindBuf strings.Builder
 			hoistBuf.WriteString("if !s._hasUpload() {\nreturn s\n}\n")
+			for _, emb := range st.Embeds {
+				if fileTypes[emb] {
+					writeLine(&hasBuf, genHasUploadCheck("s."+emb, emb, 0))
+					writeLine(&hoistBuf, genHoistStmt("s."+emb, "s."+emb, emb, 0))
+					writeLine(&bindBuf, genBindStmt("s."+emb, emb, "open", 0))
+				}
+			}
 			for _, f := range st.Fields {
 				if fileTypes[stripTypeModifiers(f.Type)] {
 					writeLine(&hasBuf, genHasUploadCheck("s."+f.Name, f.Type, 0))
@@ -229,7 +245,7 @@ func (e *emitter) buildMethodMultipartBodies(
 		case isFile:
 			hoistCode := fmt.Sprintf("var h %s\n%s\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}",
 				f.Type, genHoistStmt("h", "r."+f.Name, f.Type, 0), wireName)
-			if strings.HasPrefix(f.Type, "*") || (strings.HasPrefix(f.Type, "[]") && isOmitZero) {
+			if strings.HasPrefix(f.Type, "*") || ((strings.HasPrefix(f.Type, "[]") || strings.HasPrefix(f.Type, "map[")) && isOmitZero) {
 				fmt.Fprintf(&writeBuf, "if r.%s != nil {\n%s\n}\n", f.Name, hoistCode)
 			} else {
 				fmt.Fprintf(&writeBuf, "{\n%s\n}\n", hoistCode)
@@ -250,7 +266,7 @@ func (e *emitter) buildMethodMultipartBodies(
 			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nr.%s = &raw\n}\n", wireName, f.Name)
 
 		default:
-			if strings.HasPrefix(f.Type, "*") || (strings.HasPrefix(f.Type, "[]") && isOmitZero) {
+			if strings.HasPrefix(f.Type, "*") || ((strings.HasPrefix(f.Type, "[]") || strings.HasPrefix(f.Type, "map[")) && isOmitZero) {
 				fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
 			} else {
 				fmt.Fprintf(&writeBuf, "if err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
@@ -294,6 +310,11 @@ func genHasUploadCheck(expr, goType string, depth int) string {
 		idx := fmt.Sprintf("i%d", depth)
 		return fmt.Sprintf("for %s := range %s {\n%s\n}", idx, expr, genHasUploadCheck(fmt.Sprintf("%s[%s]", expr, idx), elem, depth+1))
 	}
+	if elem, ok := strings.CutPrefix(goType, "map[string]"); ok {
+		k := fmt.Sprintf("k%d", depth)
+		v := fmt.Sprintf("mv%d", depth)
+		return fmt.Sprintf("for %s, %s := range %s {\n_ = %s\n%s\n}", k, v, expr, k, genHasUploadCheck(v, elem, depth+1))
+	}
 	return fmt.Sprintf("if %s._hasUpload() {\nreturn true\n}", expr)
 }
 
@@ -323,6 +344,14 @@ func genHoistStmt(lhs, rhs, goType string, depth int) string {
 		return fmt.Sprintf("if %s != nil {\n%s := make(%s, len(%s))\nfor %s := range %s {\n%s\n}\n%s = %s\n}",
 			rhs, s, goType, rhs, idx, rhs, genHoistStmt(fmt.Sprintf("%s[%s]", s, idx), fmt.Sprintf("%s[%s]", rhs, idx), elem, depth+1), lhs, s)
 	}
+	if elem, ok := strings.CutPrefix(goType, "map[string]"); ok {
+		m := fmt.Sprintf("m%d", depth)
+		k := fmt.Sprintf("k%d", depth)
+		v := fmt.Sprintf("mv%d", depth)
+		hv := fmt.Sprintf("hmv%d", depth)
+		return fmt.Sprintf("if %s != nil {\n%s := make(%s, len(%s))\nfor %s, %s := range %s {\nvar %s %s\n%s\n%s[%s] = %s\n}\n%s = %s\n}",
+			rhs, m, goType, rhs, k, v, rhs, hv, elem, genHoistStmt(hv, v, elem, depth+1), m, k, hv, lhs, m)
+	}
 	return fmt.Sprintf("%s = %s._hoistUpload(parts)", lhs, rhs)
 }
 
@@ -333,6 +362,12 @@ func genBindStmt(expr, goType, openExpr string, depth int) string {
 	if elem, ok := strings.CutPrefix(goType, "[]"); ok {
 		idx := fmt.Sprintf("i%d", depth)
 		return fmt.Sprintf("for %s := range %s {\n%s\n}", idx, expr, genBindStmt(fmt.Sprintf("%s[%s]", expr, idx), elem, openExpr, depth+1))
+	}
+	if elem, ok := strings.CutPrefix(goType, "map[string]"); ok {
+		k := fmt.Sprintf("k%d", depth)
+		v := fmt.Sprintf("mv%d", depth)
+		return fmt.Sprintf("for %s, %s := range %s {\n%s\n%s[%s] = %s\n}",
+			k, v, expr, genBindStmt(v, elem, openExpr, depth+1), expr, k, v)
 	}
 	return fmt.Sprintf("%s._bindAttachments(%s)", expr, openExpr)
 }

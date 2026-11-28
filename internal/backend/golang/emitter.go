@@ -123,26 +123,46 @@ func mergeParameters(pathParams, opParams []openapi.Parameter) []openapi.Paramet
 	return out
 }
 
+func (e *emitter) isNamedEnumSchema(s *openapi.Schema) bool {
+	return s != nil && len(s.Enum) > 0 && len(s.Properties) == 0 && len(s.AllOf) == 0 && len(unionBranches(s)) == 0
+}
+
 func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int) (paramView, fieldView, bool) {
 	if p.In != "path" && p.In != "query" && p.In != "header" {
 		return paramView{}, fieldView{}, false
 	}
-	s := p.Schema
-	if s != nil && s.Ref != "" && e.doc.Components != nil {
-		if target := e.doc.Components.Schemas[refName(s.Ref)]; target != nil {
-			s = target
+	raw := p.Schema
+	if raw != nil {
+		if clean, _ := splitNullBranches(raw); len(clean) == 1 {
+			raw = clean[0]
 		}
 	}
-	isSlice := s != nil && s.Type == "array"
-	elem := s
-	if isSlice {
-		elem = s.Items
-		if elem != nil && elem.Ref != "" && e.doc.Components != nil {
-			if target := e.doc.Components.Schemas[refName(elem.Ref)]; target != nil {
-				elem = target
+	isSlice := false
+	if raw != nil {
+		resolved := raw
+		if resolved.Ref != "" && e.doc.Components != nil {
+			if target := e.doc.Components.Schemas[refName(resolved.Ref)]; target != nil {
+				resolved = target
 			}
 		}
+		if resolved.Type == "array" {
+			isSlice = true
+			raw = resolved.Items
+		}
 	}
+
+	elem := raw
+	customElem := ""
+	if elem != nil && elem.Ref != "" && e.doc.Components != nil {
+		tName := refName(elem.Ref)
+		if target := e.doc.Components.Schemas[tName]; target != nil {
+			if e.isNamedEnumSchema(target) {
+				customElem = tName
+			}
+			elem = target
+		}
+	}
+
 	scalar := "string"
 	if elem != nil {
 		switch elem.Type {
@@ -154,14 +174,18 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 			scalar = "bool"
 		}
 	}
+	elemType := scalar
+	if customElem != "" && (scalar == "string" || scalar == "int64") {
+		elemType = customElem
+	}
 
-	req := p.Required || p.In == "path"
-	goType := scalar
+	req := (p.Required || p.In == "path") && !isNullableSchema(p.Schema)
+	goType := elemType
 	switch {
 	case isSlice:
-		goType = "[]" + scalar
+		goType = "[]" + elemType
 	case !req:
-		goType = "*" + scalar
+		goType = "*" + elemType
 	}
 
 	goName := uniqueFieldName(toExportedIdent(p.Name), seenFields)
@@ -169,6 +193,7 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 		WireName:   p.Name,
 		GoName:     goName,
 		ScalarType: scalar,
+		ElemType:   elemType,
 		GoType:     goType,
 		Required:   req,
 		IsSlice:    isSlice,
@@ -181,12 +206,29 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 	return pv, fv, true
 }
 
+func baseMediaType(ct string) string {
+	b, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ct)), ";")
+	return strings.TrimSpace(b)
+}
+
+func lookupMediaType(content map[string]*openapi.MediaType, target string) *openapi.MediaType {
+	if mt := content[target]; mt != nil {
+		return mt
+	}
+	for _, ct := range sortedKeys(content) {
+		if baseMediaType(ct) == target && content[ct] != nil {
+			return content[ct]
+		}
+	}
+	return nil
+}
+
 func (e *emitter) requestBodySchema(op *openapi.Operation) *openapi.Schema {
 	if op.RequestBody == nil {
 		return nil
 	}
 	for _, ct := range []string{"application/json", "multipart/form-data"} {
-		if mt := op.RequestBody.Content[ct]; mt != nil && mt.Schema != nil {
+		if mt := lookupMediaType(op.RequestBody.Content, ct); mt != nil && mt.Schema != nil {
 			if mt.Schema.Ref != "" && e.doc.Components != nil {
 				if target := e.doc.Components.Schemas[refName(mt.Schema.Ref)]; target != nil {
 					return target
@@ -199,7 +241,7 @@ func (e *emitter) requestBodySchema(op *openapi.Operation) *openapi.Schema {
 }
 
 func isBinaryMediaType(ct string, mt *openapi.MediaType) bool {
-	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ct)), ";")
+	base := baseMediaType(ct)
 	if base == "application/octet-stream" || base == "application/pdf" ||
 		strings.HasPrefix(base, "image/") ||
 		strings.HasPrefix(base, "audio/") ||

@@ -15,6 +15,7 @@ func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, 
 				w.Header().Set("Content-Type", contentType)
 				if sse {
 					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("X-Accel-Buffering", "no")
 				}
 				w.WriteHeader(status)
 				started = true
@@ -52,6 +53,7 @@ func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, 
 			w.Header().Set("Content-Type", contentType)
 			if sse {
 				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("X-Accel-Buffering", "no")
 			}
 			w.WriteHeader(status)
 		}

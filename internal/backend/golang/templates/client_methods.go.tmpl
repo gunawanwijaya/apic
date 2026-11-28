@@ -7,7 +7,7 @@
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error] {
 	return func(yield func({{ .ResponseType }}, error) bool) {
 {{ template "client_params" . }}
-		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if eq .StreamMode "sse" }}"text/event-stream"{{ else }}"application/x-ndjson"{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
 		if err != nil {
 			var zero {{ .ResponseType }}
 			yield(zero, err)

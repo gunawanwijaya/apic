@@ -8,8 +8,48 @@ import (
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
-func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string {
-	branches := unionBranches(s)
+func unionBranches(s *openapi.Schema) []*openapi.Schema {
+	if s == nil {
+		return nil
+	}
+	if len(s.OneOf) > 0 {
+		return s.OneOf
+	}
+	return s.AnyOf
+}
+
+func splitNullBranches(s *openapi.Schema) ([]*openapi.Schema, bool) {
+	if s == nil {
+		return nil, false
+	}
+	raw := unionBranches(s)
+	if len(raw) == 0 {
+		return nil, s.Nullable
+	}
+	hasNull := s.Nullable
+	out := make([]*openapi.Schema, 0, len(raw))
+	for _, b := range raw {
+		if b == nil {
+			continue
+		}
+		if b.IsNullOnly() {
+			hasNull = true
+			continue
+		}
+		out = append(out, b)
+	}
+	return out, hasNull
+}
+
+func isNullableSchema(s *openapi.Schema) bool {
+	if s == nil {
+		return false
+	}
+	_, hasNull := splitNullBranches(s)
+	return hasNull
+}
+
+func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branches []*openapi.Schema) string {
 	sigs := make([]string, len(branches))
 	for i, b := range branches {
 		sigs[i] = e.branchSignature(b)
@@ -109,15 +149,18 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 		return "[]" + e.valueGoType("", s.Items), false
 	}
 	base := e.valueGoType("", s)
-	if strings.HasPrefix(base, "[]") || strings.HasPrefix(base, "map[") {
+	if strings.HasPrefix(base, "[]") || strings.HasPrefix(base, "map[") || base == "json.RawMessage" {
 		return base, false
 	}
+	if isNullableSchema(s) {
+		return "*" + base, false
+	}
 	switch base {
-	case "bool", "int64", "float64", "string", "json.RawMessage":
+	case "bool", "int64", "float64", "string":
 		return base, false
 	}
 	if e.doc.Components != nil {
-		if ts := e.doc.Components.Schemas[base]; ts != nil && len(ts.Enum) > 0 && len(ts.Properties) == 0 && len(ts.AllOf) == 0 {
+		if ts := e.doc.Components.Schemas[base]; e.isNamedEnumSchema(ts) {
 			return base, false
 		}
 	}
@@ -125,7 +168,7 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 }
 
 func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
-	if s == nil {
+	if s == nil || s.IsTrue() || s.IsFalse() {
 		e.usesRawJSON = true
 		return "json.RawMessage"
 	}
@@ -138,8 +181,11 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 		}
 		return target
 	}
-	if len(unionBranches(s)) > 0 {
-		return e.resolveInlineOneOf(propHint, s)
+	if clean, hasNull := splitNullBranches(s); len(clean) > 0 {
+		if hasNull && len(clean) == 1 {
+			return e.valueGoType(propHint, clean[0])
+		}
+		return e.resolveInlineOneOf(propHint, s, clean)
 	}
 	switch s.Type {
 	case "integer":
@@ -156,14 +202,22 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 	case "array":
 		return "[]" + e.valueGoType(propHint, s.Items)
 	case "object":
-		if s.AdditionalProperties != nil {
+		if s.AdditionalProperties != nil && !s.AdditionalProperties.IsFalse() {
+			if s.AdditionalProperties.IsTrue() {
+				e.usesRawJSON = true
+				return "map[string]json.RawMessage"
+			}
 			valT := e.valueGoType(propHint+"Value", s.AdditionalProperties)
 			return "map[string]" + valT
 		}
 		e.usesRawJSON = true
 		return "json.RawMessage"
 	default:
-		if s.AdditionalProperties != nil {
+		if s.AdditionalProperties != nil && !s.AdditionalProperties.IsFalse() {
+			if s.AdditionalProperties.IsTrue() {
+				e.usesRawJSON = true
+				return "map[string]json.RawMessage"
+			}
 			valT := e.valueGoType(propHint+"Value", s.AdditionalProperties)
 			return "map[string]" + valT
 		}
@@ -172,18 +226,18 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 	}
 }
 
-func (e *emitter) fieldGoType(parentStruct, propName string, s *openapi.Schema, required bool, trackCycles bool) string {
-	if s.Type == "array" {
+func (e *emitter) fieldGoType(parentStruct, propName string, s *openapi.Schema, nonNullRequired bool, trackCycles bool) string {
+	if s != nil && s.Type == "array" {
 		return "[]" + e.valueGoType(propName, s.Items)
 	}
 	base := e.valueGoType(propName, s)
-	if strings.HasPrefix(base, "map[") {
+	if strings.HasPrefix(base, "[]") || strings.HasPrefix(base, "map[") {
 		return base
 	}
-	if !required {
+	if !nonNullRequired {
 		return "*" + base
 	}
-	if trackCycles && s.Ref != "" && e.doc.Components != nil {
+	if trackCycles && s != nil && s.Ref != "" && e.doc.Components != nil {
 		target := refName(s.Ref)
 		ts := e.doc.Components.Schemas[target]
 		if ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 {
@@ -258,14 +312,4 @@ func (e *emitter) allocDefinedVariant(unionName string, sub *openapi.Schema) def
 		UnderlyingType: goT,
 		PrefixCond:     jsonPrefixCondition(kind),
 	}
-}
-
-func unionBranches(s *openapi.Schema) []*openapi.Schema {
-	if s == nil {
-		return nil
-	}
-	if len(s.OneOf) > 0 {
-		return s.OneOf
-	}
-	return s.AnyOf
 }

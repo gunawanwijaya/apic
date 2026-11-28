@@ -150,6 +150,7 @@ type SecurityScheme struct {
 }
 
 type Schema struct {
+	BoolSchema           *bool              `json:"-"`
 	Ref                  string             `json:"$ref,omitempty"`
 	Type                 string             `json:"-"`
 	Nullable             bool               `json:"-"`
@@ -169,7 +170,36 @@ type Schema struct {
 	XKind                string             `json:"x-apic-kind,omitempty"`
 }
 
+// IsFalse reports whether s represents the JSON Schema boolean literal `false`.
+func (s *Schema) IsFalse() bool {
+	return s != nil && s.BoolSchema != nil && !*s.BoolSchema
+}
+
+// IsTrue reports whether s represents the JSON Schema boolean literal `true`.
+func (s *Schema) IsTrue() bool {
+	return s != nil && s.BoolSchema != nil && *s.BoolSchema
+}
+
+// IsNullOnly reports whether s represents a standalone `{"type": "null"}` branch.
+func (s *Schema) IsNullOnly() bool {
+	return s != nil &&
+		s.BoolSchema == nil &&
+		s.Nullable &&
+		s.Type == "" &&
+		s.Ref == "" &&
+		len(s.Properties) == 0 &&
+		len(s.AllOf) == 0 &&
+		len(s.OneOf) == 0 &&
+		len(s.AnyOf) == 0 &&
+		s.AdditionalProperties == nil &&
+		len(s.Enum) == 0 &&
+		s.Const == nil
+}
+
 func (s Schema) MarshalJSON() ([]byte, error) {
+	if s.BoolSchema != nil {
+		return json.Marshal(*s.BoolSchema)
+	}
 	type alias Schema
 	var rawType any
 	switch {
@@ -190,23 +220,38 @@ func (s Schema) MarshalJSON() ([]byte, error) {
 }
 
 func (s *Schema) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if bytes.Equal(trimmed, []byte("true")) {
+		b := true
+		*s = Schema{BoolSchema: &b}
+		return nil
+	}
+	if bytes.Equal(trimmed, []byte("false")) {
+		b := false
+		*s = Schema{BoolSchema: &b}
+		return nil
+	}
+
 	type alias Schema
 	var aux struct {
 		alias
 		RawType json.RawMessage `json:"type"`
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(trimmed, &aux); err != nil {
 		return err
 	}
 	*s = Schema(aux.alias)
 
-	trimmed := bytes.TrimSpace(aux.RawType)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	rawT := bytes.TrimSpace(aux.RawType)
+	if len(rawT) == 0 || bytes.Equal(rawT, []byte("null")) {
 		return nil
 	}
-	if trimmed[0] == '"' {
+	if rawT[0] == '"' {
 		var str string
-		if err := json.Unmarshal(trimmed, &str); err != nil {
+		if err := json.Unmarshal(rawT, &str); err != nil {
 			return err
 		}
 		if str == "null" {
@@ -216,9 +261,9 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 		}
 		return nil
 	}
-	if trimmed[0] == '[' {
+	if rawT[0] == '[' {
 		var list []string
-		if err := json.Unmarshal(trimmed, &list); err != nil {
+		if err := json.Unmarshal(rawT, &list); err != nil {
 			return err
 		}
 		for _, tok := range list {

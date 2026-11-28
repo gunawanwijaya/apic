@@ -82,10 +82,10 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 		if r.XUnwrapped != nil {
 			return resolvedResponse{status: code, schema: r.XUnwrapped}
 		}
-		if mt := r.Content["application/json"]; mt != nil {
+		if mt := lookupMediaType(r.Content, "application/json"); mt != nil {
 			return resolvedResponse{status: code, schema: mt.Schema}
 		}
-		if mt := r.Content["text/event-stream"]; mt != nil {
+		if mt := lookupMediaType(r.Content, "text/event-stream"); mt != nil {
 			s := mt.ItemSchema
 			if s == nil {
 				s = mt.Schema
@@ -93,7 +93,7 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 			return resolvedResponse{status: code, schema: s, streamMode: "sse"}
 		}
 		for _, ct := range []string{"application/x-ndjson", "application/ndjson"} {
-			if mt := r.Content[ct]; mt != nil {
+			if mt := lookupMediaType(r.Content, ct); mt != nil {
 				s := mt.ItemSchema
 				if s == nil {
 					s = mt.Schema
@@ -142,7 +142,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 		if item == nil || item.Post == nil || item.Post.RequestBody == nil {
 			continue
 		}
-		mt := item.Post.RequestBody.Content["application/json"]
+		mt := lookupMediaType(item.Post.RequestBody.Content, "application/json")
 		if mt == nil || mt.Schema == nil || mt.Schema.Ref == "" {
 			continue
 		}
@@ -156,7 +156,8 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	out := make([]webhookView, 0, len(validKeys))
 	for _, key := range validKeys {
 		item := e.doc.Webhooks[key]
-		payloadType := refName(item.Post.RequestBody.Content["application/json"].Schema.Ref)
+		mt := lookupMediaType(item.Post.RequestBody.Content, "application/json")
+		payloadType := refName(mt.Schema.Ref)
 
 		secretHeader := ""
 		for _, p := range item.Post.Parameters {

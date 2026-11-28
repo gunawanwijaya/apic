@@ -13,7 +13,7 @@ func (e *emitter) buildSchemas() []schemaView {
 	}
 	var names []string
 	for name, s := range e.doc.Components.Schemas {
-		if s.XKind == "file" {
+		if s == nil || s.XKind == "file" || s.IsFalse() || s.IsTrue() {
 			continue
 		}
 		names = append(names, name)
@@ -23,12 +23,12 @@ func (e *emitter) buildSchemas() []schemaView {
 	out := make([]schemaView, 0, len(names))
 	for _, name := range names {
 		s := e.doc.Components.Schemas[name]
-		if branches := unionBranches(s); len(branches) > 0 {
-			u := e.buildUnionView(name, s)
+		if branches, _ := splitNullBranches(s); len(branches) > 0 {
+			u := e.buildUnionView(name, s, branches)
 			out = append(out, schemaView{Union: &u})
 			continue
 		}
-		if len(s.Enum) > 0 && len(s.Properties) == 0 && len(s.AllOf) == 0 {
+		if e.isNamedEnumSchema(s) {
 			ev := e.buildEnumView(name, s)
 			out = append(out, schemaView{Enum: &ev})
 			continue
@@ -87,14 +87,15 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 	var fields []fieldView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
-		req := reqSet[propName] && !prop.Nullable
+		inReq := reqSet[propName]
+		nonNullReq := inReq && !isNullableSchema(prop)
 		tag := propName
-		if !req {
+		if !inReq {
 			tag += ",omitzero"
 		}
 		fields = append(fields, fieldView{
 			Name:    uniqueFieldName(toExportedIdent(propName), seenGoNames),
-			Type:    e.fieldGoType(name, propName, prop, req, trackCycles),
+			Type:    e.fieldGoType(name, propName, prop, nonNullReq, trackCycles),
 			JSONTag: tag,
 		})
 	}
@@ -144,7 +145,7 @@ func (e *emitter) buildEnumView(name string, s *openapi.Schema) enumView {
 	}
 }
 
-func (e *emitter) buildUnionView(name string, s *openapi.Schema) unionView {
+func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*openapi.Schema) unionView {
 	u := unionView{
 		Name:         name,
 		Doc:          cleanDoc(s.Description),
@@ -166,7 +167,7 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema) unionView {
 	}
 
 	var objVariantNames []string
-	for _, sub := range unionBranches(s) {
+	for _, sub := range branches {
 		if sub.Ref != "" && !e.isFileSchemaRef(sub) {
 			vName := refName(sub.Ref)
 			objVariantNames = append(objVariantNames, vName)
@@ -229,14 +230,15 @@ func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields 
 	var fields []fieldView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
-		req := reqSet[propName] && !prop.Nullable
+		inReq := reqSet[propName]
+		nonNullReq := inReq && !isNullableSchema(prop)
 		tag := propName
-		if !req {
+		if !inReq {
 			tag += ",omitzero"
 		}
 		fields = append(fields, fieldView{
 			Name:    uniqueFieldName(toExportedIdent(propName), seenFields),
-			Type:    e.fieldGoType(reqName, propName, prop, req, false),
+			Type:    e.fieldGoType(reqName, propName, prop, nonNullReq, false),
 			JSONTag: tag,
 		})
 	}
@@ -248,17 +250,25 @@ func (e *emitter) buildRequiredStructGraph() {
 		return
 	}
 	for name, s := range e.doc.Components.Schemas {
-		if s.Type != "object" || len(s.Properties) == 0 {
+		if s == nil || (len(s.Properties) == 0 && len(s.AllOf) == 0) {
 			continue
 		}
-		reqSet := toSet(s.Required)
 		edges := make(map[string]bool)
+		for _, part := range s.AllOf {
+			if part != nil && part.Ref != "" {
+				target := refName(part.Ref)
+				if ts := e.doc.Components.Schemas[target]; ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 && len(ts.Enum) == 0 {
+					edges[target] = true
+				}
+			}
+		}
+		reqSet := toSet(s.Required)
 		for _, propName := range orderedKeys(s) {
-			if !reqSet[propName] {
+			prop := s.Properties[propName]
+			if !reqSet[propName] || isNullableSchema(prop) {
 				continue
 			}
-			prop := s.Properties[propName]
-			if prop.Ref != "" {
+			if prop != nil && prop.Ref != "" {
 				target := refName(prop.Ref)
 				ts := e.doc.Components.Schemas[target]
 				if ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 {
