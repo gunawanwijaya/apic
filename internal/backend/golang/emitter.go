@@ -40,9 +40,13 @@ type schemaView struct {
 }
 
 type structView struct {
-	Name   string
-	Doc    string
-	Fields []fieldView
+	Name          string
+	Doc           string
+	Fields        []fieldView
+	HasFile       bool
+	HasUploadBody string
+	HoistBody     string
+	BindBody      string
 }
 
 type fieldView struct {
@@ -55,6 +59,10 @@ type definedVariantView struct {
 	TypeName       string
 	UnderlyingType string
 	PrefixCond     string
+	HasFile        bool
+	HasUploadBody  string
+	HoistBody      string
+	BindBody       string
 }
 
 type unionView struct {
@@ -68,6 +76,8 @@ type unionView struct {
 	DiscriminatorCases []discriminatorCase
 	ConstRule          *constUnionView
 	OverlapCases       []overlapCase
+	HasFile            bool
+	FileVariants       []string
 }
 
 type constUnionView struct {
@@ -105,6 +115,14 @@ type inlineUnionView struct {
 	DiscriminatorCases []discriminatorCase
 	OverlapCases       []overlapCase
 	Branches           []inlineBranchView
+	HasFile            bool
+	FileVariants       []string
+	HasDirectFile      bool
+	DirectFileField    string
+	StringField        string
+	HasUploadBody      string
+	HoistBody          string
+	BindBody           string
 }
 
 type inlineBranchView struct {
@@ -156,36 +174,43 @@ func (p paramView) ParseHelper() string {
 }
 
 type methodView struct {
-	HTTPMethod       string
-	Path             string
-	OperationID      string
-	GoName           string
-	Doc              string
-	SuccessStatus    int
-	HasBody          bool
-	PathParams       []paramView
-	QueryParams      []paramView
-	HeaderParams     []paramView
-	RequestType      string
-	RequestFields    []fieldView
-	ResponseType     string
-	ResponseGoType   string
-	ResponseEmbedded bool
-	ResponseEmpty    bool
+	HTTPMethod          string
+	Path                string
+	OperationID         string
+	GoName              string
+	Doc                 string
+	SuccessStatus       int
+	HasBody             bool
+	HasUpload           bool
+	HasUploadBody       string
+	WriteMultipartBody  string
+	DecodeMultipartBody string
+	PathParams          []paramView
+	QueryParams         []paramView
+	HeaderParams        []paramView
+	RequestType         string
+	RequestFields       []fieldView
+	ResponseType        string
+	ResponseGoType      string
+	ResponseEmbedded    bool
+	ResponseEmpty       bool
 }
 
 type emitter struct {
-	doc           *openapi.Document
-	opts          Options
-	inlineByKey   map[string]*inlineUnionView
-	inlineOrder   []*inlineUnionView
-	usedNames     map[string]bool
-	reqValueRefs  map[string]map[string]bool
-	usesRawJSON   bool
-	needsNetURL   bool
-	hasIntParam   bool
-	hasFloatParam bool
-	hasBoolParam  bool
+	doc               *openapi.Document
+	opts              Options
+	inlineByKey       map[string]*inlineUnionView
+	inlineOrder       []*inlineUnionView
+	usedNames         map[string]bool
+	reqValueRefs      map[string]map[string]bool
+	usesRawJSON       bool
+	needsNetURL       bool
+	hasIntParam       bool
+	hasFloatParam     bool
+	hasBoolParam      bool
+	hasMultipartInt   bool
+	hasMultipartFloat bool
+	hasMultipartBool  bool
 }
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {
@@ -1017,4 +1042,363 @@ func (e *emitter) branchSignature(s *openapi.Schema) string {
 		return "arr:" + e.branchSignature(s.Items)
 	}
 	return "prim:" + s.Type
+}
+
+func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) bool {
+	hasFileSchema := false
+	if e.doc.Components != nil {
+		for _, s := range e.doc.Components.Schemas {
+			if s.XKind == "file" {
+				hasFileSchema = true
+				break
+			}
+		}
+	}
+	if !hasFileSchema {
+		return false
+	}
+
+	fileTypes := map[string]bool{"InputFile": true}
+	changed := true
+	for changed {
+		changed = false
+		for i := range schemas {
+			if st := schemas[i].Struct; st != nil && !fileTypes[st.Name] {
+				for _, f := range st.Fields {
+					if fileTypes[stripTypeModifiers(f.Type)] {
+						fileTypes[st.Name] = true
+						changed = true
+						break
+					}
+				}
+			}
+			if u := schemas[i].Union; u != nil {
+				for j := range u.DefinedTypes {
+					dv := &u.DefinedTypes[j]
+					if !fileTypes[dv.TypeName] && fileTypes[stripTypeModifiers(dv.UnderlyingType)] {
+						fileTypes[dv.TypeName] = true
+						changed = true
+					}
+				}
+				if !fileTypes[u.Name] {
+					for _, v := range u.Variants {
+						if fileTypes[v.TypeName] {
+							fileTypes[u.Name] = true
+							changed = true
+							break
+						}
+					}
+				}
+			}
+		}
+		for _, iu := range e.inlineOrder {
+			if iu.AllRefs {
+				for j := range iu.DefinedTypes {
+					dv := &iu.DefinedTypes[j]
+					if !fileTypes[dv.TypeName] && fileTypes[stripTypeModifiers(dv.UnderlyingType)] {
+						fileTypes[dv.TypeName] = true
+						changed = true
+					}
+				}
+				if !fileTypes[iu.Name] {
+					for _, v := range iu.Variants {
+						if fileTypes[v.TypeName] {
+							fileTypes[iu.Name] = true
+							changed = true
+							break
+						}
+					}
+				}
+			} else if !fileTypes[iu.Name] {
+				for _, b := range iu.Branches {
+					if fileTypes[stripTypeModifiers(b.GoType)] {
+						fileTypes[iu.Name] = true
+						changed = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	directUnionFields := make(map[string]string)
+	for _, iu := range e.inlineOrder {
+		if !fileTypes[iu.Name] {
+			continue
+		}
+		iu.HasFile = true
+		if iu.AllRefs {
+			populateDefinedVariants(iu.DefinedTypes, fileTypes)
+			for _, v := range iu.Variants {
+				if fileTypes[v.TypeName] {
+					iu.FileVariants = append(iu.FileVariants, v.TypeName)
+				}
+			}
+			continue
+		}
+
+		var hasBuf, hoistBuf, bindBuf strings.Builder
+		for _, b := range iu.Branches {
+			if b.GoType == "InputFile" {
+				iu.HasDirectFile = true
+				iu.DirectFileField = b.FieldName
+			}
+			if b.GoType == "string" {
+				iu.StringField = b.FieldName
+			}
+			if fileTypes[stripTypeModifiers(b.GoType)] {
+				ptrType := "*" + b.GoType
+				writeLine(&hasBuf, genHasUploadCheck("u."+b.FieldName, ptrType, 0))
+				writeLine(&hoistBuf, genHoistStmt("u."+b.FieldName, "u."+b.FieldName, ptrType, 0))
+				writeLine(&bindBuf, genBindStmt("u."+b.FieldName, ptrType, "open", 0))
+			}
+		}
+		if iu.HasDirectFile {
+			directUnionFields[iu.Name] = iu.DirectFileField
+			if iu.StringField != "" {
+				fmt.Fprintf(&bindBuf, "if u.%s == nil && u.%s != nil {\nif name, ok := strings.CutPrefix(*u.%s, \"attach://\"); ok {\nif up, ok := open(name); ok {\nu.%s = &up\nu.%s = nil\n}\n}\n}\n",
+					iu.DirectFileField, iu.StringField, iu.StringField, iu.DirectFileField, iu.StringField)
+			}
+		}
+		hasBuf.WriteString("return false")
+		hoistBuf.WriteString("return u")
+		iu.HasUploadBody = hasBuf.String()
+		iu.HoistBody = hoistBuf.String()
+		iu.BindBody = strings.TrimSpace(bindBuf.String())
+	}
+
+	for i := range schemas {
+		if st := schemas[i].Struct; st != nil && fileTypes[st.Name] {
+			st.HasFile = true
+			var hasBuf, hoistBuf, bindBuf strings.Builder
+			hoistBuf.WriteString("if !s._hasUpload() {\nreturn s\n}\n")
+			for _, f := range st.Fields {
+				if fileTypes[stripTypeModifiers(f.Type)] {
+					writeLine(&hasBuf, genHasUploadCheck("s."+f.Name, f.Type, 0))
+					writeLine(&hoistBuf, genHoistStmt("s."+f.Name, "s."+f.Name, f.Type, 0))
+					writeLine(&bindBuf, genBindStmt("s."+f.Name, f.Type, "open", 0))
+				}
+			}
+			hasBuf.WriteString("return false")
+			hoistBuf.WriteString("return s")
+			st.HasUploadBody = hasBuf.String()
+			st.HoistBody = hoistBuf.String()
+			st.BindBody = strings.TrimSpace(bindBuf.String())
+		}
+		if u := schemas[i].Union; u != nil && fileTypes[u.Name] {
+			u.HasFile = true
+			populateDefinedVariants(u.DefinedTypes, fileTypes)
+			for _, v := range u.Variants {
+				if fileTypes[v.TypeName] {
+					u.FileVariants = append(u.FileVariants, v.TypeName)
+				}
+			}
+		}
+	}
+
+	anyUploadMethod := false
+	for i := range methods {
+		m := &methods[i]
+		if !m.HasBody {
+			continue
+		}
+		for _, f := range m.RequestFields {
+			if f.JSONTag != "-" && fileTypes[stripTypeModifiers(f.Type)] {
+				m.HasUpload = true
+				break
+			}
+		}
+		if !m.HasUpload {
+			continue
+		}
+		anyUploadMethod = true
+		m.HasUploadBody, m.WriteMultipartBody, m.DecodeMultipartBody = e.buildMethodMultipartBodies(m.RequestFields, fileTypes, directUnionFields)
+	}
+	return anyUploadMethod
+}
+
+func populateDefinedVariants(dvs []definedVariantView, fileTypes map[string]bool) {
+	for i := range dvs {
+		dv := &dvs[i]
+		if !fileTypes[dv.TypeName] {
+			continue
+		}
+		dv.HasFile = true
+		dv.HasUploadBody = fmt.Sprintf("raw := %s(v)\n%s\nreturn false", dv.UnderlyingType, genHasUploadCheck("raw", dv.UnderlyingType, 0))
+		dv.HoistBody = fmt.Sprintf("if !v._hasUpload() {\nreturn v\n}\nvar raw %s\n%s\nreturn %s(raw)",
+			dv.UnderlyingType, genHoistStmt("raw", fmt.Sprintf("%s(v)", dv.UnderlyingType), dv.UnderlyingType, 0), dv.TypeName)
+		dv.BindBody = fmt.Sprintf("raw := (*%s)(v)\n%s", dv.UnderlyingType, genBindStmt("(*raw)", dv.UnderlyingType, "open", 0))
+	}
+}
+
+func (e *emitter) buildMethodMultipartBodies(
+	fields []fieldView,
+	fileTypes map[string]bool,
+	directUnionFields map[string]string,
+) (hasBody, writeBody, decodeBody string) {
+	var hasBuf, writeBuf, decBuf strings.Builder
+	writeBuf.WriteString("var _parts []_apicUploadPart\nparts := &_parts\n")
+
+	for _, f := range fields {
+		if f.JSONTag == "-" {
+			continue
+		}
+		wireName, isOmitZero := cutJSONTag(f.JSONTag)
+		base := stripTypeModifiers(f.Type)
+		isFile := fileTypes[base]
+
+		if isFile {
+			writeLine(&hasBuf, genHasUploadCheck("r."+f.Name, f.Type, 0))
+		}
+
+		switch {
+		case f.Type == "InputFile":
+			fmt.Fprintf(&writeBuf, "if r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n",
+				f.Name, wireName, f.Name, f.Name, wireName, f.Name)
+			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = up\n} else if raw, ok := mp.val(%q); ok {\nr.%s = InputFile{Filename: raw}\nr.%s._bindAttachments(mp.openAttachment)\n}\n",
+				wireName, f.Name, wireName, f.Name, f.Name)
+
+		case f.Type == "*InputFile":
+			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, *r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n}\n",
+				f.Name, f.Name, wireName, f.Name, f.Name, wireName, f.Name)
+			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = &up\n} else if raw, ok := mp.val(%q); ok {\nv := InputFile{Filename: raw}\nv._bindAttachments(mp.openAttachment)\nr.%s = &v\n}\n",
+				wireName, f.Name, wireName, f.Name)
+
+		case directUnionFields[f.Type] != "":
+			dfField := directUnionFields[f.Type]
+			fmt.Fprintf(&writeBuf, "if df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := r.%s._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n",
+				f.Name, wireName, f.Name, wireName)
+			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = %s{%s: &up}\n} else if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s._bindAttachments(mp.openAttachment)\n}\n",
+				wireName, f.Name, f.Type, dfField, wireName, f.Name, wireName, f.Name)
+
+		case strings.HasPrefix(f.Type, "*") && directUnionFields[f.Type[1:]] != "":
+			uType := f.Type[1:]
+			dfField := directUnionFields[uType]
+			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := (*r.%s)._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n}\n",
+				f.Name, f.Name, wireName, f.Name, wireName)
+			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = &%s{%s: &up}\n} else if raw, ok := mp.val(%q); ok {\nvar v %s\nif err := _apic.unmarshalMultipartJSON(raw, &v); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nv._bindAttachments(mp.openAttachment)\nr.%s = &v\n}\n",
+				wireName, f.Name, uType, dfField, wireName, uType, wireName, f.Name)
+
+		case isFile:
+			hoistCode := fmt.Sprintf("var h %s\n%s\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}",
+				f.Type, genHoistStmt("h", "r."+f.Name, f.Type, 0), wireName)
+			if strings.HasPrefix(f.Type, "*") || (strings.HasPrefix(f.Type, "[]") && isOmitZero) {
+				fmt.Fprintf(&writeBuf, "if r.%s != nil {\n%s\n}\n", f.Name, hoistCode)
+			} else {
+				fmt.Fprintf(&writeBuf, "{\n%s\n}\n", hoistCode)
+			}
+			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n%s\n}\n",
+				wireName, f.Name, wireName, genBindStmt("r."+f.Name, f.Type, "mp.openAttachment", 0))
+
+		case f.Type == "string":
+			if isOmitZero {
+				fmt.Fprintf(&writeBuf, "if r.%s != \"\" {\nif err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+			} else {
+				fmt.Fprintf(&writeBuf, "if err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
+			}
+			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nr.%s = raw\n}\n", wireName, f.Name)
+
+		case f.Type == "*string":
+			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif err := mw.WriteField(%q, *r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nr.%s = &raw\n}\n", wireName, f.Name)
+
+		default:
+			if strings.HasPrefix(f.Type, "*") || (strings.HasPrefix(f.Type, "[]") && isOmitZero) {
+				fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+			} else {
+				fmt.Fprintf(&writeBuf, "if err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
+			}
+			switch f.Type {
+			case "int64":
+				e.hasMultipartInt = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseInt64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
+			case "*int64":
+				e.hasMultipartInt = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseInt64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
+			case "float64":
+				e.hasMultipartFloat = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseFloat64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
+			case "*float64":
+				e.hasMultipartFloat = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseFloat64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
+			case "bool":
+				e.hasMultipartBool = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseBool(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
+			case "*bool":
+				e.hasMultipartBool = true
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseBool(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
+			default:
+				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n}\n", wireName, f.Name, wireName)
+			}
+		}
+	}
+
+	hasBuf.WriteString("return false")
+	writeBuf.WriteString("for _, p := range _parts {\nif err := _apic.writeFormFile(mw, p.fieldName, InputFile{Filename: p.filename, Reader: p.reader}); err != nil {\nreturn err\n}\n}\nreturn nil")
+	decBuf.WriteString("return mp.err")
+	return hasBuf.String(), writeBuf.String(), decBuf.String()
+}
+
+func stripTypeModifiers(goType string) string {
+	for {
+		if rest, ok := strings.CutPrefix(goType, "*"); ok {
+			goType = rest
+			continue
+		}
+		if rest, ok := strings.CutPrefix(goType, "[]"); ok {
+			goType = rest
+			continue
+		}
+		return goType
+	}
+}
+
+func cutJSONTag(tag string) (string, bool) {
+	name, rest, hasComma := strings.Cut(tag, ",")
+	if !hasComma {
+		return name, false
+	}
+	return name, strings.Contains(rest, "omitzero") || strings.Contains(rest, "omitempty")
+}
+
+func genHasUploadCheck(expr, goType string, depth int) string {
+	if elem, ok := strings.CutPrefix(goType, "*"); ok {
+		return fmt.Sprintf("if %s != nil {\n%s\n}", expr, genHasUploadCheck("(*"+expr+")", elem, depth+1))
+	}
+	if elem, ok := strings.CutPrefix(goType, "[]"); ok {
+		idx := fmt.Sprintf("i%d", depth)
+		return fmt.Sprintf("for %s := range %s {\n%s\n}", idx, expr, genHasUploadCheck(fmt.Sprintf("%s[%s]", expr, idx), elem, depth+1))
+	}
+	return fmt.Sprintf("if %s._hasUpload() {\nreturn true\n}", expr)
+}
+
+func genHoistStmt(lhs, rhs, goType string, depth int) string {
+	if elem, ok := strings.CutPrefix(goType, "*"); ok {
+		v := fmt.Sprintf("v%d", depth)
+		return fmt.Sprintf("if %s != nil {\nvar %s %s\n%s\n%s = &%s\n}",
+			rhs, v, elem, genHoistStmt(v, "(*"+rhs+")", elem, depth+1), lhs, v)
+	}
+	if elem, ok := strings.CutPrefix(goType, "[]"); ok {
+		s := fmt.Sprintf("s%d", depth)
+		idx := fmt.Sprintf("i%d", depth)
+		return fmt.Sprintf("if %s != nil {\n%s := make(%s, len(%s))\nfor %s := range %s {\n%s\n}\n%s = %s\n}",
+			rhs, s, goType, rhs, idx, rhs, genHoistStmt(fmt.Sprintf("%s[%s]", s, idx), fmt.Sprintf("%s[%s]", rhs, idx), elem, depth+1), lhs, s)
+	}
+	return fmt.Sprintf("%s = %s._hoistUpload(parts)", lhs, rhs)
+}
+
+func genBindStmt(expr, goType, openExpr string, depth int) string {
+	if elem, ok := strings.CutPrefix(goType, "*"); ok {
+		return fmt.Sprintf("if %s != nil {\n%s\n}", expr, genBindStmt("(*"+expr+")", elem, openExpr, depth+1))
+	}
+	if elem, ok := strings.CutPrefix(goType, "[]"); ok {
+		idx := fmt.Sprintf("i%d", depth)
+		return fmt.Sprintf("for %s := range %s {\n%s\n}", idx, expr, genBindStmt(fmt.Sprintf("%s[%s]", expr, idx), elem, openExpr, depth+1))
+	}
+	return fmt.Sprintf("%s._bindAttachments(%s)", expr, openExpr)
+}
+
+func writeLine(b *strings.Builder, s string) {
+	b.WriteString(s)
+	b.WriteByte('\n')
 }

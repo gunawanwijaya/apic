@@ -29,10 +29,11 @@ type templateData struct {
 	Imports          []string
 	ServerSpec       serverSpecView
 	Envelope         *envelopeView
-	HasIntParam      bool
-	HasFloatParam    bool
-	HasBoolParam     bool
+	HasServerInt     bool
+	HasServerFloat   bool
+	HasServerBool    bool
 	HasFileType      bool
+	HasUpload        bool
 	HasRefUnion      bool
 	HasDiscUnion     bool
 	HasOverlap       bool
@@ -68,6 +69,8 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	schemas := e.buildSchemas()
 	methods := e.buildMethods()
 	webhooks := e.buildWebhooks(methods)
+	hasUpload := e.annotateMultipart(schemas, methods)
+
 	inlineUnions := make([]inlineUnionView, 0, len(e.inlineOrder))
 	for _, iu := range e.inlineOrder {
 		inlineUnions = append(inlineUnions, *iu)
@@ -101,7 +104,11 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 
 	env := buildEnvelopeView(filteredDoc)
 	srvSpec := parseServerSpec(filteredDoc.Servers)
-	hasNonStringParams := e.hasIntParam || e.hasFloatParam || e.hasBoolParam
+	hasServerInt := e.hasIntParam || e.hasMultipartInt
+	hasServerFloat := e.hasFloatParam || e.hasMultipartFloat
+	hasServerBool := e.hasBoolParam || e.hasMultipartBool
+	needsClientStrconv := e.hasIntParam || e.hasFloatParam || e.hasBoolParam
+	needsServerStrconv := hasServerInt || hasServerFloat || hasServerBool
 
 	data := templateData{
 		Title:     filteredDoc.Info.Title,
@@ -110,15 +117,16 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Package:   opts.Package,
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
-			hasFileType, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
-			srvSpec, hasWebhookSecret, e.usesRawJSON, e.needsNetURL, hasNonStringParams,
+			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
+			srvSpec, hasWebhookSecret, e.usesRawJSON, e.needsNetURL, needsClientStrconv, needsServerStrconv,
 		),
 		ServerSpec:       srvSpec,
 		Envelope:         env,
-		HasIntParam:      e.hasIntParam,
-		HasFloatParam:    e.hasFloatParam,
-		HasBoolParam:     e.hasBoolParam,
+		HasServerInt:     hasServerInt,
+		HasServerFloat:   hasServerFloat,
+		HasServerBool:    hasServerBool,
 		HasFileType:      hasFileType,
+		HasUpload:        hasUpload,
 		HasRefUnion:      hasRefUnion,
 		HasDiscUnion:     hasDisc,
 		HasOverlap:       hasOverlap,
@@ -173,9 +181,9 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
-	hasFileType, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
+	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
 	srvSpec serverSpecView,
-	hasWebhookSecret, usesRawJSON, needsNetURL, hasNonStringParams bool,
+	hasWebhookSecret, usesRawJSON, needsNetURL, needsClientStrconv, needsServerStrconv bool,
 ) []string {
 	imps := map[string]bool{
 		"fmt": true,
@@ -207,13 +215,11 @@ func computeImports(
 		if needsNetURL {
 			imps["net/url"] = true
 		}
-		if hasNonStringParams {
+		if needsClientStrconv {
 			imps["strconv"] = true
 		}
-		if hasFileType {
-			for _, pkg := range []string{"mime/multipart", "reflect", "strconv"} {
-				imps[pkg] = true
-			}
+		if hasUpload {
+			imps["mime/multipart"] = true
 		}
 	}
 	if enableServer {
@@ -223,13 +229,12 @@ func computeImports(
 		if srvSpec.HasPathToken {
 			imps["strings"] = true
 		}
-		if hasNonStringParams {
+		if needsServerStrconv {
 			imps["strconv"] = true
 		}
-		if hasFileType {
-			for _, pkg := range []string{"mime/multipart", "reflect", "strconv", "strings"} {
-				imps[pkg] = true
-			}
+		if hasUpload {
+			imps["mime/multipart"] = true
+			imps["strings"] = true
 		}
 	}
 	if enableWebhook {

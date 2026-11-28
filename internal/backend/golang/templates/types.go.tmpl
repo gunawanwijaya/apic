@@ -35,6 +35,39 @@ func (f *InputFile) UnmarshalJSON(data []byte) error {
 	}
 	return json.Unmarshal(trimmed, &f.Filename)
 }
+
+{{- if and .EnableClient .HasUpload }}
+type _apicUploadPart struct {
+	fieldName string
+	filename  string
+	reader    io.Reader
+}
+
+func (f InputFile) _hasUpload() bool { return f.Reader != nil }
+
+func (f InputFile) _hoistUpload(parts *[]_apicUploadPart) InputFile {
+	if f.Reader == nil {
+		return f
+	}
+	id := fmt.Sprintf("file_%d", len(*parts))
+	name := f.Filename
+	if name == "" {
+		name = id
+	}
+	*parts = append(*parts, _apicUploadPart{fieldName: id, filename: name, reader: f.Reader})
+	return InputFile{Filename: "attach://" + id}
+}
+{{- end }}
+
+{{- if and .EnableServer .HasUpload }}
+func (f *InputFile) _bindAttachments(open func(string) (InputFile, bool)) {
+	if name, ok := strings.CutPrefix(f.Filename, "attach://"); ok {
+		if up, ok := open(name); ok {
+			*f = up
+		}
+	}
+}
+{{- end }}
 {{- end }}
 
 // APIError represents an error returned by the remote API.
@@ -238,11 +271,43 @@ type {{ .Struct.Name }} struct {
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}
 }
+{{- if .Struct.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (s {{ .Struct.Name }}) _hasUpload() bool {
+{{ .Struct.HasUploadBody }}
+}
+
+func (s {{ .Struct.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ .Struct.Name }} {
+{{ .Struct.HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (s *{{ .Struct.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ .Struct.BindBody }}
+}
+{{- end }}
+{{- end }}
 
 {{ else if .Union -}}
 {{- $u := .Union -}}
 {{- range $u.DefinedTypes }}
 type {{ .TypeName }} {{ .UnderlyingType }}
+{{- if .HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (v {{ .TypeName }}) _hasUpload() bool {
+{{ .HasUploadBody }}
+}
+
+func (v {{ .TypeName }}) _hoistUpload(parts *[]_apicUploadPart) {{ .TypeName }} {
+{{ .HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (v *{{ .TypeName }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ .BindBody }}
+}
+{{- end }}
+{{- end }}
 {{ end -}}
 {{- if $u.Doc }}
 // {{ $u.Name }}: {{ $u.Doc }}
@@ -342,6 +407,53 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 	})
 {{- end }}
 }
+{{- if $u.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (u {{ $u.Name }}) _hasUpload() bool {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		return v._hasUpload()
+	case *{{ . }}:
+		return v != nil && v._hasUpload()
+{{- end }}
+	}
+	return false
+}
+
+func (u {{ $u.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $u.Name }} {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		if v._hasUpload() {
+			u.Value = v._hoistUpload(parts)
+		}
+	case *{{ . }}:
+		if v != nil && v._hasUpload() {
+			h := (*v)._hoistUpload(parts)
+			u.Value = &h
+		}
+{{- end }}
+	}
+	return u
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (u *{{ $u.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+	switch v := u.Value.(type) {
+{{- range $u.FileVariants }}
+	case {{ . }}:
+		v._bindAttachments(open)
+		u.Value = v
+	case *{{ . }}:
+		if v != nil {
+			v._bindAttachments(open)
+		}
+{{- end }}
+	}
+}
+{{- end }}
+{{- end }}
 
 {{ end -}}
 {{ end -}}
@@ -351,6 +463,22 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{- if $iu.AllRefs -}}
 {{- range $iu.DefinedTypes }}
 type {{ .TypeName }} {{ .UnderlyingType }}
+{{- if .HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (v {{ .TypeName }}) _hasUpload() bool {
+{{ .HasUploadBody }}
+}
+
+func (v {{ .TypeName }}) _hoistUpload(parts *[]_apicUploadPart) {{ .TypeName }} {
+{{ .HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (v *{{ .TypeName }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ .BindBody }}
+}
+{{- end }}
+{{- end }}
 {{ end -}}
 type {{ $iu.Name }} struct {
 	Value {{ $iu.VariantIface }}
@@ -412,6 +540,53 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 	})
 {{- end }}
 }
+{{- if $iu.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (u {{ $iu.Name }}) _hasUpload() bool {
+	switch v := u.Value.(type) {
+{{- range $iu.FileVariants }}
+	case {{ . }}:
+		return v._hasUpload()
+	case *{{ . }}:
+		return v != nil && v._hasUpload()
+{{- end }}
+	}
+	return false
+}
+
+func (u {{ $iu.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $iu.Name }} {
+	switch v := u.Value.(type) {
+{{- range $iu.FileVariants }}
+	case {{ . }}:
+		if v._hasUpload() {
+			u.Value = v._hoistUpload(parts)
+		}
+	case *{{ . }}:
+		if v != nil && v._hasUpload() {
+			h := (*v)._hoistUpload(parts)
+			u.Value = &h
+		}
+{{- end }}
+	}
+	return u
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (u *{{ $iu.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+	switch v := u.Value.(type) {
+{{- range $iu.FileVariants }}
+	case {{ . }}:
+		v._bindAttachments(open)
+		u.Value = v
+	case *{{ . }}:
+		if v != nil {
+			v._bindAttachments(open)
+		}
+{{- end }}
+	}
+}
+{{- end }}
+{{- end }}
 
 {{ else -}}
 type {{ $iu.Name }} struct {
@@ -447,6 +622,31 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 {{- end }}
 	return fmt.Errorf("cannot unmarshal %s into {{ $iu.Name }}", string(trimmed))
 }
+{{- if $iu.HasFile }}
+{{- if and $.EnableClient $.HasUpload }}
+func (u {{ $iu.Name }}) _hasUpload() bool {
+{{ $iu.HasUploadBody }}
+}
+{{- if $iu.HasDirectFile }}
+
+func (u {{ $iu.Name }}) _directUpload() (InputFile, bool) {
+	if u.{{ $iu.DirectFileField }} != nil && u.{{ $iu.DirectFileField }}.Reader != nil {
+		return *u.{{ $iu.DirectFileField }}, true
+	}
+	return InputFile{}, false
+}
+{{- end }}
+
+func (u {{ $iu.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $iu.Name }} {
+{{ $iu.HoistBody }}
+}
+{{- end }}
+{{- if and $.EnableServer $.HasUpload }}
+func (u *{{ $iu.Name }}) _bindAttachments(open func(string) (InputFile, bool)) {
+{{ $iu.BindBody }}
+}
+{{- end }}
+{{- end }}
 
 {{ end -}}
 {{ end -}}
@@ -457,6 +657,22 @@ type {{ .RequestType }} struct {
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}
 }
+{{- if .HasUpload }}
+{{- if $.EnableClient }}
+func (r {{ .RequestType }}) _hasUpload() bool {
+{{ .HasUploadBody }}
+}
+
+func (r {{ .RequestType }}) _writeMultipart(mw *multipart.Writer) error {
+{{ .WriteMultipartBody }}
+}
+{{- end }}
+{{- if $.EnableServer }}
+func (r *{{ .RequestType }}) _decodeMultipart(mp *_apicMultipartFiles) error {
+{{ .DecodeMultipartBody }}
+}
+{{- end }}
+{{- end }}
 
 {{- if .ResponseEmpty }}
 type {{ .ResponseType }} struct {

@@ -21,13 +21,13 @@ func (_apicRuntime) unimpl(method string) error {
 }
 
 {{- if .EnableServer }}
-{{- if .HasIntParam }}
+{{- if .HasServerInt }}
 func (_apicRuntime) parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
 {{- end }}
-{{- if .HasFloatParam }}
+{{- if .HasServerFloat }}
 func (_apicRuntime) parseFloat64(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
 {{- end }}
-{{- if .HasBoolParam }}
+{{- if .HasServerBool }}
 func (_apicRuntime) parseBool(s string) (bool, error) { return strconv.ParseBool(s) }
 {{- end }}
 
@@ -251,9 +251,17 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- end }}
 {{- end }}
 {{- if .HasBody }}
+{{- if .HasUpload }}
+		cleanup, err := _apic.decodeUploadRequest(r, &req)
+		if err != nil {
+			return nil, &APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+		defer cleanup()
+{{- else }}
 		if err := _apic.decodeServerRequest(r, &req); err != nil {
 			return nil, &APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
 		}
+{{- end }}
 {{- end }}
 {{- if .ResponseEmpty }}
 		_, err := (*hp)(r.Context(), req)
@@ -335,15 +343,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 {{- if .EnableServer }}
 func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
-{{- if .HasFileType }}
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			return err
-		}
-		return _apic.decodeMultipartStruct(r.MultipartForm, dst)
-	}
-{{- end }}
 	if r.Body == nil {
 		return nil
 	}
@@ -357,186 +356,85 @@ func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-{{- if .HasFileType }}
-func (_apicRuntime) decodeMultipartStruct(form *multipart.Form, dst any) error {
-	rv := reflect.ValueOf(dst).Elem()
-	rt := rv.Type()
-	for i := 0; i < rv.NumField(); i++ {
-		sf := rt.Field(i)
-		tag, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
-		if tag == "" || tag == "-" {
-			continue
-		}
-		fv := rv.Field(i)
-		if fhs := form.File[tag]; len(fhs) > 0 {
-			f, err := _apic.readMultipartFileHeader(fhs[0])
-			if err != nil {
-				return err
-			}
-			_apic.setInputFileValue(fv, f)
-			continue
-		}
-		vals := form.Value[tag]
-		if len(vals) == 0 {
-			continue
-		}
-		if err := _apic.assignMultipartStringField(fv, vals[0]); err != nil {
-			return fmt.Errorf("field %s: %w", tag, err)
-		}
-	}
-	_apic.resolveMultipartAttachments(rv, form.File)
-	return nil
+{{- if .HasUpload }}
+type _apicMultipartRequest interface {
+	_decodeMultipart(mp *_apicMultipartFiles) error
 }
 
-func (_apicRuntime) readMultipartFileHeader(fh *multipart.FileHeader) (InputFile, error) {
-	rc, err := fh.Open()
+type _apicMultipartFiles struct {
+	form    *multipart.Form
+	closers []io.Closer
+	err     error
+}
+
+func (m *_apicMultipartFiles) val(field string) (string, bool) {
+	if m.form == nil {
+		return "", false
+	}
+	vals := m.form.Value[field]
+	if len(vals) == 0 {
+		return "", false
+	}
+	return vals[0], true
+}
+
+func (m *_apicMultipartFiles) openAttachment(field string) (InputFile, bool) {
+	if m.form == nil {
+		return InputFile{}, false
+	}
+	fhs := m.form.File[field]
+	if len(fhs) == 0 {
+		return InputFile{}, false
+	}
+	rc, err := fhs[0].Open()
 	if err != nil {
-		return InputFile{}, err
+		if m.err == nil {
+			m.err = err
+		}
+		return InputFile{}, false
 	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return InputFile{}, err
-	}
-	return InputFile{Filename: fh.Filename, Reader: bytes.NewReader(data)}, nil
+	m.closers = append(m.closers, rc)
+	return InputFile{Filename: fhs[0].Filename, Reader: rc}, true
 }
 
-func (_apicRuntime) setInputFileValue(fv reflect.Value, f InputFile) {
-	target := fv
-	if target.Kind() == reflect.Pointer {
-		alloc := reflect.New(target.Type().Elem())
-		target.Set(alloc)
-		target = alloc.Elem()
+func (m *_apicMultipartFiles) closeAll() {
+	for _, c := range m.closers {
+		_ = c.Close()
 	}
-	if target.Type() == reflect.TypeOf(InputFile{}) {
-		target.Set(reflect.ValueOf(f))
-		return
-	}
-	if target.Kind() == reflect.Struct {
-		for i := 0; i < target.NumField(); i++ {
-			if target.Field(i).Type() == reflect.TypeOf((*InputFile)(nil)) {
-				target.Field(i).Set(reflect.ValueOf(&f))
-				return
-			}
-		}
+	if m.form != nil {
+		_ = m.form.RemoveAll()
 	}
 }
 
-func (_apicRuntime) assignMultipartStringField(fv reflect.Value, raw string) error {
-	target := fv
-	if target.Kind() == reflect.Pointer {
-		alloc := reflect.New(target.Type().Elem())
-		target.Set(alloc)
-		target = alloc.Elem()
+func (_apicRuntime) decodeUploadRequest(r *http.Request, dst _apicMultipartRequest) (func(), error) {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			return func() {}, err
+		}
+		mp := &_apicMultipartFiles{form: r.MultipartForm}
+		if err := dst._decodeMultipart(mp); err != nil {
+			mp.closeAll()
+			return func() {}, err
+		}
+		return mp.closeAll, nil
 	}
-	if target.Type() == reflect.TypeOf(InputFile{}) {
-		target.Set(reflect.ValueOf(InputFile{Filename: raw}))
-		return nil
-	}
-	switch target.Kind() {
-	case reflect.String:
-		target.SetString(raw)
-		return nil
-	case reflect.Int, reflect.Int64, reflect.Int32:
-		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return err
-		}
-		target.SetInt(n)
-		return nil
-	case reflect.Bool:
-		b, err := strconv.ParseBool(raw)
-		if err != nil {
-			return err
-		}
-		target.SetBool(b)
-		return nil
-	case reflect.Float64, reflect.Float32:
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
-			return err
-		}
-		target.SetFloat(f)
-		return nil
-	default:
-		if err := json.Unmarshal([]byte(raw), target.Addr().Interface()); err == nil {
-			return nil
-		}
-		quoted, err := json.Marshal(raw)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(quoted, target.Addr().Interface())
-	}
+	return func() {}, _apic.decodeServerRequest(r, dst)
 }
 
-func (_apicRuntime) resolveMultipartAttachments(v reflect.Value, files map[string][]*multipart.FileHeader) {
-	if !v.IsValid() || len(files) == 0 {
-		return
+func (_apicRuntime) unmarshalMultipartJSON(raw string, dst any) error {
+	err := json.Unmarshal([]byte(raw), dst)
+	if err == nil {
+		return nil
 	}
-	if v.Type() == reflect.TypeOf(InputFile{}) {
-		if v.CanSet() {
-			f := v.Interface().(InputFile)
-			if name, ok := strings.CutPrefix(f.Filename, "attach://"); ok {
-				if fhs := files[name]; len(fhs) > 0 {
-					if uploaded, err := _apic.readMultipartFileHeader(fhs[0]); err == nil {
-						v.Set(reflect.ValueOf(uploaded))
-					}
-				}
-			}
-		}
-		return
+	quoted, qErr := json.Marshal(raw)
+	if qErr != nil {
+		return err
 	}
-	if v.Kind() == reflect.Struct && v.CanSet() {
-		var fileField, strField reflect.Value
-		for i := 0; i < v.NumField(); i++ {
-			sf := v.Type().Field(i)
-			if sf.Tag.Get("json") != "" {
-				fileField = reflect.Value{}
-				break
-			}
-			switch sf.Type {
-			case reflect.TypeOf((*InputFile)(nil)):
-				fileField = v.Field(i)
-			case reflect.TypeOf((*string)(nil)):
-				strField = v.Field(i)
-			}
-		}
-		if fileField.IsValid() && strField.IsValid() && !strField.IsNil() {
-			if name, ok := strings.CutPrefix(strField.Elem().String(), "attach://"); ok {
-				if fhs := files[name]; len(fhs) > 0 {
-					if uploaded, err := _apic.readMultipartFileHeader(fhs[0]); err == nil {
-						fileField.Set(reflect.ValueOf(&uploaded))
-						strField.Set(reflect.Zero(strField.Type()))
-						return
-					}
-				}
-			}
-		}
+	if json.Unmarshal(quoted, dst) == nil {
+		return nil
 	}
-	switch v.Kind() {
-	case reflect.Pointer:
-		if !v.IsNil() {
-			_apic.resolveMultipartAttachments(v.Elem(), files)
-		}
-	case reflect.Interface:
-		if !v.IsNil() && v.CanSet() {
-			cp := reflect.New(v.Elem().Type()).Elem()
-			cp.Set(v.Elem())
-			_apic.resolveMultipartAttachments(cp, files)
-			v.Set(cp)
-		}
-	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).IsExported() {
-				_apic.resolveMultipartAttachments(v.Field(i), files)
-			}
-		}
-	case reflect.Slice:
-		for i := 0; i < v.Len(); i++ {
-			_apic.resolveMultipartAttachments(v.Index(i), files)
-		}
-	}
+	return err
 }
 {{- end }}
 
