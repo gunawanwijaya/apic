@@ -169,7 +169,7 @@ func computeImports(
 	imps := map[string]bool{
 		"fmt": true,
 	}
-	if hasMethods || enableClient || enableWebhook || (enableServer && srvSpec.HasPathToken) {
+	if hasMethods || enableClient || enableServer || enableWebhook {
 		imps["context"] = true
 	}
 	if hasEnvelope || usesRawJSON {
@@ -200,7 +200,7 @@ func computeImports(
 		}
 	}
 	if enableServer {
-		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http"} {
+		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
 			imps[pkg] = true
 		}
 		if srvSpec.HasPathToken {
@@ -213,15 +213,7 @@ func computeImports(
 		}
 	}
 	if enableWebhook {
-		for _, pkg := range []string{"bytes", "encoding/json", "io", "net/http"} {
-			imps[pkg] = true
-		}
-		if hasWebhookSecret {
-			imps["crypto/subtle"] = true
-		}
-	}
-	if enableWebhook {
-		for _, pkg := range []string{"encoding/json", "io", "net/http"} {
+		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
 			imps[pkg] = true
 		}
 		if hasWebhookSecret {

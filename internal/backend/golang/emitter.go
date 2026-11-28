@@ -150,18 +150,33 @@ func parseServerSpec(servers []openapi.Server) serverSpecView {
 	rawURL := strings.TrimRight(servers[0].URL, "/")
 	sv := serverSpecView{DefaultBaseURL: rawURL}
 
-	openIdx := strings.IndexByte(rawURL, '{')
-	closeIdx := strings.IndexByte(rawURL, '}')
-	if openIdx >= 0 && closeIdx > openIdx {
-		sv.Variables = append(sv.Variables, rawURL[openIdx+1:closeIdx])
-		schemeEnd := strings.Index(rawURL, "://")
-		if schemeEnd >= 0 {
-			if rel := strings.IndexByte(rawURL[schemeEnd+3:], '/'); rel >= 0 {
-				pathSlash := schemeEnd + 3 + rel
-				if pathSlash <= openIdx {
-					sv.HasPathToken = true
-					sv.SegmentPrefix = strings.TrimPrefix(rawURL[pathSlash:openIdx], "/")
-				}
+	seenVars := make(map[string]bool)
+	scan := rawURL
+	for {
+		openIdx := strings.IndexByte(scan, '{')
+		if openIdx < 0 {
+			break
+		}
+		closeIdx := strings.IndexByte(scan[openIdx+1:], '}')
+		if closeIdx < 0 {
+			break
+		}
+		vName := scan[openIdx+1 : openIdx+1+closeIdx]
+		if vName != "" && !seenVars[vName] {
+			seenVars[vName] = true
+			sv.Variables = append(sv.Variables, vName)
+		}
+		scan = scan[openIdx+1+closeIdx+1:]
+	}
+
+	if schemeEnd := strings.Index(rawURL, "://"); schemeEnd >= 0 {
+		if _, pathPart, hasPath := strings.Cut(rawURL[schemeEnd+3:], "/"); hasPath {
+			firstSeg, _, _ := strings.Cut(pathPart, "/")
+			openIdx := strings.IndexByte(firstSeg, '{')
+			closeIdx := strings.IndexByte(firstSeg, '}')
+			if openIdx >= 0 && closeIdx > openIdx {
+				sv.HasPathToken = true
+				sv.SegmentPrefix = firstSeg[:openIdx]
 			}
 		}
 	}
@@ -195,7 +210,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 		return nil
 	}
 
-	usedServerMethods := map[string]int{"ServeHTTP": 1}
+	usedServerMethods := map[string]int{"ServeHTTP": 1, "OnError": 1}
 	for _, m := range methods {
 		usedServerMethods[m.GoName] = 1
 	}
@@ -294,7 +309,7 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 		req := reqSet[propName]
 		tag := propName
 		if !req {
-			tag += ",omitempty"
+			tag += ",omitzero"
 		}
 		fields = append(fields, fieldView{
 			Name:    uniqueFieldName(toExportedIdent(propName), seenGoNames),

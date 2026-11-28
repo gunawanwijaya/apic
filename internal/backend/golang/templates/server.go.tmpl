@@ -9,24 +9,31 @@ func ServerAuthToken(ctx context.Context) string {
 }
 {{- end }}
 
+{{- if .EnableWebhook }}
+type _apicWebhookSlot[T any] struct {
+	secret string
+	fn     func(context.Context, *T) error
+}
+{{- end }}
+
 func (_apicRuntime) unimpl(method string) error {
 	return &APIError{ErrorCode: http.StatusNotImplemented, Description: method + " not implemented"}
 }
 
 {{- if .EnableServer }}
-func (_apicRuntime) handle(mux *http.ServeMux, pattern string, fn func(*http.Request) (any, error)) {
+func (_apicRuntime) handle(s *Server, mux *http.ServeMux, pattern string, fn func(*http.Request) (any, error)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 {{- if .ServerSpec.HasPathToken }}
 		seg := r.PathValue("authSegment")
 		if !strings.HasPrefix(seg, {{ printf "%q" .ServerSpec.SegmentPrefix }}) || len(seg) <= {{ len .ServerSpec.SegmentPrefix }} {
-			_apic.writeServerError(w, &APIError{ErrorCode: http.StatusNotFound, Description: "Not Found"})
+			_apic.writeServerError(s, w, r, &APIError{ErrorCode: http.StatusNotFound, Description: "Not Found"})
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), _apicTokenKey{}, seg[{{ len .ServerSpec.SegmentPrefix }}:]))
 {{- end }}
 		res, err := fn(r)
 		if err != nil {
-			_apic.writeServerError(w, err)
+			_apic.writeServerError(s, w, r, err)
 			return
 		}
 		_apic.writeServerResult(w, res)
@@ -35,10 +42,10 @@ func (_apicRuntime) handle(mux *http.ServeMux, pattern string, fn func(*http.Req
 {{- end }}
 
 {{- if .EnableWebhook }}
-func (_apicRuntime) handleWebhook(mux *http.ServeMux, pattern string, fn func(*http.Request) error) {
+func (_apicRuntime) handleWebhook(s *Server, mux *http.ServeMux, pattern string, fn func(*http.Request) error) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if err := fn(r); err != nil {
-			_apic.writeServerError(w, err)
+			_apic.writeServerError(s, w, r, err)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -74,21 +81,19 @@ func (_apicRuntime) decodeWebhookRequest(r *http.Request, headerName, secretToke
 }
 {{- end }}
 
-// Server is a chainable stdlib http.Handler.
+// Server is a concurrency-safe, chainable stdlib http.Handler.
 // Unwired endpoints return HTTP 501 Not Implemented instead of 404.
 type Server struct {
 	_handler http.Handler
+	_onError atomic.Pointer[func(r *http.Request, err error)]
 {{- if .EnableServer }}
 {{- range .Methods }}
-	h{{ .GoName }} func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)
+	h{{ .GoName }} atomic.Pointer[func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)]
 {{- end }}
 {{- end }}
 {{- if .EnableWebhook }}
 {{- range .Webhooks }}
-	wh{{ .GoName }} func(ctx context.Context, payload *{{ .PayloadType }}) error
-{{- if .SecretHeader }}
-	whSecret{{ .GoName }} string
-{{- end }}
+	wh{{ .GoName }} atomic.Pointer[_apicWebhookSlot[{{ .PayloadType }}]]
 {{- end }}
 {{- end }}
 }
@@ -101,7 +106,7 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- if .EnableServer }}
 	if len(impl) > 0 && impl[0] != nil {
 {{- range .Methods }}
-		s.h{{ .GoName }} = impl[0].{{ .GoName }}
+		s.{{ .GoName }}(impl[0].{{ .GoName }})
 {{- end }}
 	}
 {{- end }}
@@ -110,8 +115,9 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- range .Methods }}
 {{- $pat := printf "POST %s" .Path -}}
 {{- if $.ServerSpec.HasPathToken }}{{ $pat = printf "POST /{authSegment}%s" .Path }}{{ end }}
-	_apic.handle(mux, {{ printf "%q" $pat }}, func(r *http.Request) (any, error) {
-		if s.h{{ .GoName }} == nil {
+	_apic.handle(s, mux, {{ printf "%q" $pat }}, func(r *http.Request) (any, error) {
+		hp := s.h{{ .GoName }}.Load()
+		if hp == nil {
 			return nil, _apic.unimpl({{ printf "%q" .OperationID }})
 		}
 		var req {{ .RequestType }}
@@ -119,9 +125,9 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 			return nil, &APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
 		}
 {{- if .ResponseEmbedded }}
-		return s.h{{ .GoName }}(r.Context(), req)
+		return (*hp)(r.Context(), req)
 {{- else }}
-		resp, err := s.h{{ .GoName }}(r.Context(), req)
+		resp, err := (*hp)(r.Context(), req)
 		return resp.Result, err
 {{- end }}
 	})
@@ -129,15 +135,16 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- end }}
 {{- if .EnableWebhook }}
 {{- range .Webhooks }}
-	_apic.handleWebhook(mux, {{ printf "%q" (printf "POST %s" .Path) }}, func(r *http.Request) error {
-		if s.wh{{ .GoName }} == nil {
+	_apic.handleWebhook(s, mux, {{ printf "%q" (printf "POST %s" .Path) }}, func(r *http.Request) error {
+		slot := s.wh{{ .GoName }}.Load()
+		if slot == nil {
 			return _apic.unimpl({{ printf "%q" .OperationID }})
 		}
 		var evt {{ .PayloadType }}
-		if err := _apic.decodeWebhookRequest(r, {{ printf "%q" .SecretHeader }}, {{ if .SecretHeader }}s.whSecret{{ .GoName }}{{ else }}""{{ end }}, &evt); err != nil {
+		if err := _apic.decodeWebhookRequest(r, {{ printf "%q" .SecretHeader }}, slot.secret, &evt); err != nil {
 			return err
 		}
-		return s.wh{{ .GoName }}(r.Context(), &evt)
+		return slot.fn(r.Context(), &evt)
 	})
 {{- end }}
 {{- end }}
@@ -145,11 +152,25 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 	return s
 }
 
+// OnError registers an optional callback invoked when a handler returns a non-APIError (HTTP 500).
+func (s *Server) OnError(fn func(r *http.Request, err error)) *Server {
+	if fn == nil {
+		s._onError.Store(nil)
+	} else {
+		s._onError.Store(&fn)
+	}
+	return s
+}
+
 {{- if .EnableServer }}
 {{ range .Methods -}}
 // {{ .GoName }} registers the handler for POST {{ .Path }}.
 func (s *Server) {{ .GoName }}(h func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)) *Server {
-	s.h{{ .GoName }} = h
+	if h == nil {
+		s.h{{ .GoName }}.Store(nil)
+	} else {
+		s.h{{ .GoName }}.Store(&h)
+	}
 	return s
 }
 {{ end -}}
@@ -159,10 +180,16 @@ func (s *Server) {{ .GoName }}(h func(ctx context.Context, req {{ .RequestType }
 {{ range .Webhooks -}}
 // {{ .GoName }} registers the webhook handler for POST {{ .Path }}.
 func (s *Server) {{ .GoName }}({{ if .SecretHeader }}secretToken string, {{ end }}h func(ctx context.Context, payload *{{ .PayloadType }}) error) *Server {
+	if h == nil {
+		s.wh{{ .GoName }}.Store(nil)
+	} else {
+		s.wh{{ .GoName }}.Store(&_apicWebhookSlot[{{ .PayloadType }}]{
 {{- if .SecretHeader }}
-	s.whSecret{{ .GoName }} = secretToken
+			secret: secretToken,
 {{- end }}
-	s.wh{{ .GoName }} = h
+			fn: h,
+		})
+	}
 	return s
 }
 {{ end -}}
@@ -394,35 +421,39 @@ func (_apicRuntime) writeServerResult(w http.ResponseWriter, res any) {
 }
 {{- end }}
 
-func (_apicRuntime) writeServerError(w http.ResponseWriter, err error) {
+func (_apicRuntime) writeServerError(s *Server, w http.ResponseWriter, r *http.Request, err error) {
 	w.Header().Set("Content-Type", "application/json")
-	if apiErr, ok := err.(*APIError); ok {
-		code := apiErr.ErrorCode
-		if code < 100 || code > 599 {
-			code = http.StatusBadRequest
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		if fn := s._onError.Load(); fn != nil && *fn != nil {
+			(*fn)(r, err)
 		}
+		apiErr = &APIError{ErrorCode: http.StatusInternalServerError, Description: "internal server error"}
+	}
+	code := apiErr.ErrorCode
+	if code < 100 || code > 599 {
+		code = http.StatusBadRequest
+	}
 {{- if .Envelope }}
-		resp := map[string]any{ {{ printf "%q" .Envelope.OKField }}: false}
+	resp := map[string]any{ {{ printf "%q" .Envelope.OKField }}: false}
 {{- if .Envelope.ErrorCodeField }}
-		resp[{{ printf "%q" .Envelope.ErrorCodeField }}] = apiErr.ErrorCode
+	resp[{{ printf "%q" .Envelope.ErrorCodeField }}] = code
 {{- end }}
 {{- if .Envelope.DescriptionField }}
-		resp[{{ printf "%q" .Envelope.DescriptionField }}] = apiErr.Description
+	resp[{{ printf "%q" .Envelope.DescriptionField }}] = apiErr.Description
 {{- end }}
 {{- if .Envelope.ParametersType }}
-		if apiErr.Parameters != nil {
-			resp[{{ printf "%q" .Envelope.ParametersField }}] = apiErr.Parameters
-		}
-{{- end }}
-		raw, _ := json.Marshal(resp)
-{{- else }}
-		raw, _ := json.Marshal(apiErr)
-{{- end }}
-		w.WriteHeader(code)
-		_, _ = w.Write(raw)
-		return
+	if apiErr.Parameters != nil {
+		resp[{{ printf "%q" .Envelope.ParametersField }}] = apiErr.Parameters
 	}
-	w.WriteHeader(http.StatusInternalServerError)
-	_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+{{- end }}
+	raw, _ := json.Marshal(resp)
+{{- else }}
+	outErr := *apiErr
+	outErr.ErrorCode = code
+	raw, _ := json.Marshal(outErr)
+{{- end }}
+	w.WriteHeader(code)
+	_, _ = w.Write(raw)
 }
 {{- end }}

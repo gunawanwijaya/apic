@@ -6,15 +6,15 @@ var _apic _apicRuntime
 {{- if .Envelope }}
 type _apicEnvelope struct {
 	OK          bool            `json:{{ printf "%q" .Envelope.OKField }}`
-	Result      json.RawMessage `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ResultField) }}`
+	Result      json.RawMessage `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ResultField) }}`
 {{- if .Envelope.ErrorCodeField }}
-	ErrorCode   int             `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ErrorCodeField) }}`
+	ErrorCode   int             `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ErrorCodeField) }}`
 {{- end }}
 {{- if .Envelope.DescriptionField }}
-	Description string          `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.DescriptionField) }}`
+	Description string          `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.DescriptionField) }}`
 {{- end }}
 {{- if .Envelope.ParametersType }}
-	Parameters  *{{ .Envelope.ParametersType }} `json:{{ printf "%q" (printf "%s,omitempty" .Envelope.ParametersField) }}`
+	Parameters  *{{ .Envelope.ParametersType }} `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ParametersField) }}`
 {{- end }}
 }
 {{- end }}
@@ -42,7 +42,7 @@ type APIError struct {
 	ErrorCode   int    `json:"error_code"`
 	Description string `json:"description"`
 {{- if and .Envelope .Envelope.ParametersType }}
-	Parameters  *{{ .Envelope.ParametersType }} `json:"parameters,omitempty"`
+	Parameters  *{{ .Envelope.ParametersType }} `json:"parameters,omitzero"`
 {{- end }}
 }
 

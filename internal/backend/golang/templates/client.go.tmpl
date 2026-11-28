@@ -2,7 +2,7 @@
 var _ API = (*Client)(nil)
 
 {{- if .ServerSpec.Variables }}
-// ServerVarTransport substitutes OpenAPI server URL template variables (e.g. {token}) via http.RoundTripper.
+// ServerVarTransport substitutes OpenAPI server URL template variables (host and path) via http.RoundTripper.
 type ServerVarTransport struct {
 	Base http.RoundTripper
 	Vars map[string]string
@@ -11,7 +11,10 @@ type ServerVarTransport struct {
 func (t ServerVarTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
 	for k, v := range t.Vars {
-		r.URL.Path = strings.ReplaceAll(r.URL.Path, "{"+k+"}", v)
+		tok := "{" + k + "}"
+		r.URL.Host = strings.ReplaceAll(r.URL.Host, tok, v)
+		r.Host = strings.ReplaceAll(r.Host, tok, v)
+		r.URL.Path = strings.ReplaceAll(r.URL.Path, tok, v)
 	}
 	r.URL.RawPath = ""
 	base := t.Base
@@ -48,9 +51,25 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, path string, payl
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", path, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, body)
+	rawURL := base + path
+	var templatedHost string
+	if schemeIdx := strings.Index(rawURL, "://"); schemeIdx >= 0 {
+		host, rest, hasSlash := strings.Cut(rawURL[schemeIdx+3:], "/")
+		if strings.Contains(host, "{") {
+			templatedHost = host
+			rawURL = rawURL[:schemeIdx+3] + "localhost"
+			if hasSlash {
+				rawURL += "/" + rest
+			}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, body)
 	if err != nil {
 		return nil, err
+	}
+	if templatedHost != "" {
+		req.URL.Host = templatedHost
+		req.Host = templatedHost
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -355,7 +374,7 @@ func (_apicRuntime) parseJSONTag(tag string) (string, bool) {
 	}
 	parts := strings.Split(tag, ",")
 	for _, p := range parts[1:] {
-		if p == "omitempty" {
+		if p == "omitzero" || p == "omitempty" {
 			return parts[0], true
 		}
 	}
