@@ -99,4 +99,37 @@ func (_apicRuntime) scanNDJSON(r io.Reader, onLine func([]byte) bool) error {
 	return sc.Err()
 }
 {{- end }}
+
+{{- if .HasJSONSeq }}
+func (_apicRuntime) scanJSONSeq(r io.Reader, onRecord func([]byte) bool) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+		if atEOF && len(data) == 0 {
+			return 0, nil, nil
+		}
+		start := 0
+		for start < len(data) && data[start] == 0x1e {
+			start++
+		}
+		if idx := bytes.IndexByte(data[start:], 0x1e); idx >= 0 {
+			return start + idx + 1, data[start : start+idx], nil
+		}
+		if atEOF {
+			return len(data), data[start:], nil
+		}
+		return start, nil, nil
+	})
+	for sc.Scan() {
+		rec := bytes.TrimSpace(sc.Bytes())
+		if len(rec) == 0 {
+			continue
+		}
+		if !onRecord(rec) {
+			return nil
+		}
+	}
+	return sc.Err()
+}
+{{- end }}
 {{- end }}

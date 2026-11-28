@@ -72,7 +72,8 @@ func buildEnvelopeView(doc *openapi.Document) *envelopeView {
 type resolvedResponse struct {
 	status     int
 	schema     *openapi.Schema
-	streamMode string // "", "sse", "ndjson"
+	streamMode string // "", "sse", "ndjson", or "jsonseq"
+	streamCT   string
 	binary     bool
 	binaryCT   string
 }
@@ -82,27 +83,34 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 		if r.XUnwrapped != nil {
 			return resolvedResponse{status: code, schema: r.XUnwrapped}
 		}
-		if mt := lookupMediaType(r.Content, "application/json"); mt != nil {
+		if mt := e.lookupMediaType(r.Content, "application/json"); mt != nil {
 			return resolvedResponse{status: code, schema: mt.Schema}
 		}
-		if mt := lookupMediaType(r.Content, "text/event-stream"); mt != nil {
+		if mt := e.lookupMediaType(r.Content, "text/event-stream"); mt != nil {
 			s := mt.ItemSchema
 			if s == nil {
 				s = mt.Schema
 			}
-			return resolvedResponse{status: code, schema: s, streamMode: "sse"}
+			return resolvedResponse{status: code, schema: s, streamMode: "sse", streamCT: "text/event-stream"}
 		}
-		for _, ct := range []string{"application/x-ndjson", "application/ndjson"} {
-			if mt := lookupMediaType(r.Content, ct); mt != nil {
+		for _, ct := range []string{"application/x-ndjson", "application/ndjson", "application/jsonl"} {
+			if mt := e.lookupMediaType(r.Content, ct); mt != nil {
 				s := mt.ItemSchema
 				if s == nil {
 					s = mt.Schema
 				}
-				return resolvedResponse{status: code, schema: s, streamMode: "ndjson"}
+				return resolvedResponse{status: code, schema: s, streamMode: "ndjson", streamCT: ct}
 			}
 		}
+		if mt := e.lookupMediaType(r.Content, "application/json-seq"); mt != nil {
+			s := mt.ItemSchema
+			if s == nil {
+				s = mt.Schema
+			}
+			return resolvedResponse{status: code, schema: s, streamMode: "jsonseq", streamCT: "application/json-seq"}
+		}
 		for _, ct := range sortedKeys(r.Content) {
-			mt := r.Content[ct]
+			mt := e.derefMediaType(r.Content[ct])
 			if isBinaryMediaType(ct, mt) {
 				return resolvedResponse{status: code, binary: true, binaryCT: ct}
 			}
@@ -142,7 +150,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 		if item == nil || item.Post == nil || item.Post.RequestBody == nil {
 			continue
 		}
-		mt := lookupMediaType(item.Post.RequestBody.Content, "application/json")
+		mt := e.lookupMediaType(item.Post.RequestBody.Content, "application/json")
 		if mt == nil || mt.Schema == nil || mt.Schema.Ref == "" {
 			continue
 		}
@@ -156,7 +164,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	out := make([]webhookView, 0, len(validKeys))
 	for _, key := range validKeys {
 		item := e.doc.Webhooks[key]
-		mt := lookupMediaType(item.Post.RequestBody.Content, "application/json")
+		mt := e.lookupMediaType(item.Post.RequestBody.Content, "application/json")
 		payloadType := refName(mt.Schema.Ref)
 
 		secretHeader := ""
@@ -261,9 +269,12 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 			case res.binary:
 				e.hasBinaryResp = true
 			case res.streamMode != "":
-				if res.streamMode == "sse" {
+				switch res.streamMode {
+				case "sse":
 					e.hasSSE = true
-				} else {
+				case "jsonseq":
+					e.hasJSONSeq = true
+				default:
 					e.hasNDJSON = true
 				}
 				respGoType, embedded = e.responseGoType(res.schema)
@@ -296,6 +307,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				ResponseBinary:         res.binary,
 				BinaryContentType:      res.binaryCT,
 				StreamMode:             res.streamMode,
+				StreamContentType:      res.streamCT,
 				RequireAuth:            reqAuth,
 				SecuritySchemesLiteral: goStringSliceLiteral(allowedSchemes),
 			})

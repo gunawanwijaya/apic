@@ -3,12 +3,20 @@ package openapi
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
 	"strings"
+)
+
+const (
+	Version32 = "3.2.1"
+	Version31 = "3.1.1"
 )
 
 type Document struct {
 	OpenAPI      string                `json:"openapi"`
+	Self         string                `json:"$self,omitempty"`
 	Info         Info                  `json:"info"`
+	Tags         []Tag                 `json:"tags,omitempty"`
 	Servers      []Server              `json:"servers,omitempty"`
 	Paths        map[string]*PathItem  `json:"paths,omitempty"`
 	Webhooks     map[string]*PathItem  `json:"webhooks,omitempty"`
@@ -17,6 +25,15 @@ type Document struct {
 	XSourceSHA   string                `json:"x-apic-source-sha256,omitempty"`
 	XReleaseDate string                `json:"x-apic-release-date,omitempty"`
 	Security     []map[string][]string `json:"security,omitempty"`
+}
+
+// Tag represents an OpenAPI 3.2 tag with optional hierarchical metadata.
+type Tag struct {
+	Name        string `json:"name"`
+	Summary     string `json:"summary,omitempty"`
+	Description string `json:"description,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Kind        string `json:"kind,omitempty"`
 }
 
 // Envelope describes an RPC wrapper object around method responses (e.g., {"ok": true, "result": ...}).
@@ -31,19 +48,22 @@ type Envelope struct {
 
 type Info struct {
 	Title       string `json:"title"`
+	Summary     string `json:"summary,omitempty"`
 	Version     string `json:"version"`
 	Description string `json:"description,omitempty"`
 }
 
 type Server struct {
+	Name        string                    `json:"name,omitempty"`
 	URL         string                    `json:"url"`
 	Description string                    `json:"description,omitempty"`
 	Variables   map[string]ServerVariable `json:"variables,omitempty"`
 }
 
 type ServerVariable struct {
-	Default     string `json:"default"`
-	Description string `json:"description,omitempty"`
+	Default     string   `json:"default"`
+	Enum        []string `json:"enum,omitempty"`
+	Description string   `json:"description,omitempty"`
 }
 
 type MethodOp struct {
@@ -52,15 +72,19 @@ type MethodOp struct {
 }
 
 type PathItem struct {
-	Parameters []Parameter `json:"parameters,omitempty"`
-	Get        *Operation  `json:"get,omitempty"`
-	Put        *Operation  `json:"put,omitempty"`
-	Post       *Operation  `json:"post,omitempty"`
-	Delete     *Operation  `json:"delete,omitempty"`
-	Patch      *Operation  `json:"patch,omitempty"`
+	Summary              string                `json:"summary,omitempty"`
+	Description          string                `json:"description,omitempty"`
+	Parameters           []Parameter           `json:"parameters,omitempty"`
+	Get                  *Operation            `json:"get,omitempty"`
+	Put                  *Operation            `json:"put,omitempty"`
+	Post                 *Operation            `json:"post,omitempty"`
+	Delete               *Operation            `json:"delete,omitempty"`
+	Patch                *Operation            `json:"patch,omitempty"`
+	Query                *Operation            `json:"query,omitempty"`
+	AdditionalOperations map[string]*Operation `json:"additionalOperations,omitempty"`
 }
 
-// Operations returns all non-nil HTTP operations on the PathItem in canonical order.
+// Operations returns all non-nil HTTP operations on the PathItem in deterministic order.
 func (p *PathItem) Operations() []MethodOp {
 	if p == nil {
 		return nil
@@ -72,9 +96,25 @@ func (p *PathItem) Operations() []MethodOp {
 		{Method: "PUT", Op: p.Put},
 		{Method: "PATCH", Op: p.Patch},
 		{Method: "DELETE", Op: p.Delete},
+		{Method: "QUERY", Op: p.Query},
 	} {
 		if m.Op != nil {
 			out = append(out, m)
+		}
+	}
+	if len(p.AdditionalOperations) > 0 {
+		extra := make([]string, 0, len(p.AdditionalOperations))
+		for verb, op := range p.AdditionalOperations {
+			if op != nil && strings.TrimSpace(verb) != "" {
+				extra = append(extra, verb)
+			}
+		}
+		sort.Strings(extra)
+		for _, verb := range extra {
+			out = append(out, MethodOp{
+				Method: strings.ToUpper(strings.TrimSpace(verb)),
+				Op:     p.AdditionalOperations[verb],
+			})
 		}
 	}
 	return out
@@ -104,6 +144,8 @@ type Operation struct {
 	OperationID string                 `json:"operationId"`
 	Summary     string                 `json:"summary,omitempty"`
 	Description string                 `json:"description,omitempty"`
+	Tags        []string               `json:"tags,omitempty"`
+	Deprecated  bool                   `json:"deprecated,omitempty"`
 	Parameters  []Parameter            `json:"parameters,omitempty"`
 	RequestBody *RequestBody           `json:"requestBody,omitempty"`
 	Responses   map[string]*Response   `json:"responses"`
@@ -112,25 +154,32 @@ type Operation struct {
 }
 
 type Parameter struct {
-	Name        string  `json:"name"`
-	In          string  `json:"in"`
-	Required    bool    `json:"required,omitempty"`
-	Description string  `json:"description,omitempty"`
-	Schema      *Schema `json:"schema"`
+	Name        string                `json:"name"`
+	In          string                `json:"in"` // "path", "query", "header", "cookie", "querystring"
+	Required    bool                  `json:"required,omitempty"`
+	Deprecated  bool                  `json:"deprecated,omitempty"`
+	Style       string                `json:"style,omitempty"`
+	Explode     *bool                 `json:"explode,omitempty"`
+	Description string                `json:"description,omitempty"`
+	Schema      *Schema               `json:"schema,omitempty"`
+	Content     map[string]*MediaType `json:"content,omitempty"`
 }
 
 type RequestBody struct {
-	Required bool                  `json:"required,omitempty"`
-	Content  map[string]*MediaType `json:"content"`
+	Description string                `json:"description,omitempty"`
+	Required    bool                  `json:"required,omitempty"`
+	Content     map[string]*MediaType `json:"content"`
 }
 
 type Response struct {
-	Description string                `json:"description"`
+	Summary     string                `json:"summary,omitempty"`
+	Description string                `json:"description,omitempty"`
 	Content     map[string]*MediaType `json:"content,omitempty"`
 	XUnwrapped  *Schema               `json:"x-apic-result,omitempty"`
 }
 
 type MediaType struct {
+	Ref        string  `json:"$ref,omitempty"`
 	Schema     *Schema `json:"schema,omitempty"`
 	ItemSchema *Schema `json:"itemSchema,omitempty"`
 }
@@ -138,15 +187,19 @@ type MediaType struct {
 type Components struct {
 	Schemas         map[string]*Schema         `json:"schemas,omitempty"`
 	SecuritySchemes map[string]*SecurityScheme `json:"securitySchemes,omitempty"`
+	MediaTypes      map[string]*MediaType      `json:"mediaTypes,omitempty"`
 }
 
 type SecurityScheme struct {
-	Type         string `json:"type"`
-	Description  string `json:"description,omitempty"`
-	Name         string `json:"name,omitempty"`
-	In           string `json:"in,omitempty"`
-	Scheme       string `json:"scheme,omitempty"`
-	BearerFormat string `json:"bearerFormat,omitempty"`
+	Type              string `json:"type"`
+	Description       string `json:"description,omitempty"`
+	Name              string `json:"name,omitempty"`
+	In                string `json:"in,omitempty"`
+	Scheme            string `json:"scheme,omitempty"`
+	BearerFormat      string `json:"bearerFormat,omitempty"`
+	OpenIDConnectURL  string `json:"openIdConnectUrl,omitempty"`
+	OAuth2MetadataURL string `json:"oauth2MetadataUrl,omitempty"`
+	Deprecated        bool   `json:"deprecated,omitempty"`
 }
 
 type Schema struct {
@@ -158,6 +211,11 @@ type Schema struct {
 	Description          string             `json:"description,omitempty"`
 	Enum                 []any              `json:"enum,omitempty"`
 	Const                any                `json:"const,omitempty"`
+	Examples             []any              `json:"examples,omitempty"`
+	ExclusiveMinimum     *float64           `json:"exclusiveMinimum,omitempty"`
+	ExclusiveMaximum     *float64           `json:"exclusiveMaximum,omitempty"`
+	Minimum              *float64           `json:"minimum,omitempty"`
+	Maximum              *float64           `json:"maximum,omitempty"`
 	Items                *Schema            `json:"items,omitempty"`
 	AdditionalProperties *Schema            `json:"additionalProperties,omitempty"`
 	AllOf                []*Schema          `json:"allOf,omitempty"`
@@ -278,6 +336,7 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 }
 
 type Discriminator struct {
-	PropertyName string            `json:"propertyName"`
-	Mapping      map[string]string `json:"mapping,omitempty"`
+	PropertyName   string            `json:"propertyName"`
+	Mapping        map[string]string `json:"mapping,omitempty"`
+	DefaultMapping string            `json:"defaultMapping,omitempty"`
 }

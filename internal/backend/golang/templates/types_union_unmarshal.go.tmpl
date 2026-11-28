@@ -13,13 +13,14 @@ func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *jso
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
 		return err
 	}
-	rawTag, ok := obj[prop]
-	if !ok {
-		return nil
-	}
 	var tag string
-	if err := json.Unmarshal(rawTag, &tag); err != nil {
-		return err
+	if rawTag, ok := obj[prop]; ok {
+		rt := bytes.TrimSpace(rawTag)
+		if len(rt) > 0 && !bytes.Equal(rt, []byte("null")) {
+			if err := json.Unmarshal(rt, &tag); err != nil {
+				return err
+			}
+		}
 	}
 	ptr := alloc(tag)
 	if ptr == nil {

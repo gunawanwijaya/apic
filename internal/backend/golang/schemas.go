@@ -58,7 +58,7 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 	sort.Strings(sortedSigs)
 	key := strings.Join(sortedSigs, "|")
 	if s.Discriminator != nil && s.Discriminator.PropertyName != "" {
-		key += "#disc:" + s.Discriminator.PropertyName
+		key += "#disc:" + s.Discriminator.PropertyName + ":" + s.Discriminator.DefaultMapping
 	}
 	if existing, ok := e.inlineByKey[key]; ok {
 		return existing.Name
@@ -94,7 +94,8 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 		nameParts = append(nameParts, fName)
 	}
 
-	useVariantIface := len(objVariants) == len(branches) || len(objVariants) >= 2
+	useVariantIface := len(objVariants) == len(branches) || len(objVariants) >= 2 ||
+		(s.Discriminator != nil && s.Discriminator.DefaultMapping != "")
 	name := e.pickInlineUnionName(propHint, useVariantIface, nameParts)
 	iu := &inlineUnionView{
 		Name:         name,
@@ -105,7 +106,8 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 	}
 	if useVariantIface {
 		tagByType := make(map[string]string)
-		if s.Discriminator != nil && len(s.Discriminator.Mapping) > 0 {
+		seenVariants := make(map[string]bool)
+		if s.Discriminator != nil && (len(s.Discriminator.Mapping) > 0 || s.Discriminator.DefaultMapping != "") {
 			iu.DiscriminatorProp = s.Discriminator.PropertyName
 			for _, tag := range sortedKeys(s.Discriminator.Mapping) {
 				tName := refName(s.Discriminator.Mapping[tag])
@@ -115,10 +117,14 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 					TypeName: tName,
 				})
 			}
+			if s.Discriminator.DefaultMapping != "" {
+				iu.DefaultVariant = refName(s.Discriminator.DefaultMapping)
+			}
 		}
 		for _, b := range branches {
 			if b.Ref != "" && !e.isFileSchemaRef(b) {
 				vName := refName(b.Ref)
+				seenVariants[vName] = true
 				iu.Variants = append(iu.Variants, variantTagView{
 					TypeName: vName,
 					Tag:      tagByType[vName],
@@ -127,9 +133,16 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 			}
 			dv := e.allocDefinedVariant(name, b)
 			iu.DefinedTypes = append(iu.DefinedTypes, dv)
+			seenVariants[dv.TypeName] = true
 			iu.Variants = append(iu.Variants, variantTagView{
 				TypeName: dv.TypeName,
 				Tag:      "",
+			})
+		}
+		if iu.DefaultVariant != "" && !seenVariants[iu.DefaultVariant] {
+			iu.Variants = append(iu.Variants, variantTagView{
+				TypeName: iu.DefaultVariant,
+				Tag:      tagByType[iu.DefaultVariant],
 			})
 		}
 		if iu.DiscriminatorProp == "" && len(objVariants) > 0 {

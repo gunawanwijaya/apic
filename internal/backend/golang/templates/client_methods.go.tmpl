@@ -7,7 +7,7 @@
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error] {
 	return func(yield func({{ .ResponseType }}, error) bool) {
 {{ template "client_params" . }}
-		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if eq .StreamMode "sse" }}"text/event-stream"{{ else }}"application/x-ndjson"{{ end }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if or .PathParams .QueryParams }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ printf "%q" .StreamContentType }}, {{ if .HeaderParams }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
 		if err != nil {
 			var zero {{ .ResponseType }}
 			yield(zero, err)
@@ -15,7 +15,7 @@ func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter
 		}
 		defer resp.Body.Close()
 		var parseErr error
-		scanErr := _apic.{{ if eq .StreamMode "sse" }}scanSSE{{ else }}scanNDJSON{{ end }}(resp.Body, func(payload []byte) bool {
+		scanErr := _apic.{{ if eq .StreamMode "sse" }}scanSSE{{ else if eq .StreamMode "jsonseq" }}scanJSONSeq{{ else }}scanNDJSON{{ end }}(resp.Body, func(payload []byte) bool {
 			var ev {{ .ResponseType }}
 			if err := json.Unmarshal(payload, {{ if .ResponseEmbedded }}&ev{{ else }}&ev.Result{{ end }}); err != nil {
 				parseErr = err

@@ -154,7 +154,7 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 	}
 
 	tagByType := make(map[string]string)
-	if s.Discriminator != nil && len(s.Discriminator.Mapping) > 0 {
+	if s.Discriminator != nil && (len(s.Discriminator.Mapping) > 0 || s.Discriminator.DefaultMapping != "") {
 		u.DiscriminatorProp = s.Discriminator.PropertyName
 		for _, tag := range sortedKeys(s.Discriminator.Mapping) {
 			tName := refName(s.Discriminator.Mapping[tag])
@@ -164,13 +164,18 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 				TypeName: tName,
 			})
 		}
+		if s.Discriminator.DefaultMapping != "" {
+			u.DefaultVariant = refName(s.Discriminator.DefaultMapping)
+		}
 	}
 
 	var objVariantNames []string
+	seenVariants := make(map[string]bool)
 	for _, sub := range branches {
 		if sub.Ref != "" && !e.isFileSchemaRef(sub) {
 			vName := refName(sub.Ref)
 			objVariantNames = append(objVariantNames, vName)
+			seenVariants[vName] = true
 			u.Variants = append(u.Variants, variantTagView{
 				TypeName: vName,
 				Tag:      tagByType[vName],
@@ -179,9 +184,16 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 		}
 		dv := e.allocDefinedVariant(name, sub)
 		u.DefinedTypes = append(u.DefinedTypes, dv)
+		seenVariants[dv.TypeName] = true
 		u.Variants = append(u.Variants, variantTagView{
 			TypeName: dv.TypeName,
 			Tag:      "",
+		})
+	}
+	if u.DefaultVariant != "" && !seenVariants[u.DefaultVariant] {
+		u.Variants = append(u.Variants, variantTagView{
+			TypeName: u.DefaultVariant,
+			Tag:      tagByType[u.DefaultVariant],
 		})
 	}
 

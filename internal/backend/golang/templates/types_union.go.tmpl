@@ -22,7 +22,7 @@ func (v *{{ .TypeName }}) _bindAttachments(open func(string) (InputFile, bool)) 
 {{- end }}
 {{ end -}}
 {{- if $u.Doc }}
-// {{ $u.Name }}: {{ $u.Doc }}
+// {{ $u.Name }}: {{$u.Doc }}
 {{- end }}
 type {{ $u.Name }} struct {
 	Value {{ $u.VariantIface }}
@@ -40,7 +40,7 @@ func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
 	if _apic.isNilVariant(u.Value) {
 		return _apic.marshalRawOrNull(u.Raw)
 	}
-	return _apic.marshalVariant(u.Value, {{ printf "%q" $u.DiscriminatorProp }}, u.Value.{{ $u.MarkerMethod }}())
+	return _apic.marshalVariant(u.Value, {{ printf "%q" $u.DiscriminatorProp }}, u.Value.{{$u.MarkerMethod }}())
 }
 
 func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
@@ -77,7 +77,11 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 			return &{{ .TypeName }}{}
 {{- end }}
 		default:
+{{- if $u.DefaultVariant }}
+			return &{{ $u.DefaultVariant }}{}
+{{- else }}
 			return nil
+{{- end }}
 		}
 	})
 {{- else if $u.ConstRule }}
@@ -133,7 +137,7 @@ func (u {{ $u.Name }}) _hasUpload() bool {
 	return false
 }
 
-func (u {{ $u.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $u.Name }} {
+func (u {{ $u.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{$u.Name }} {
 	switch v := u.Value.(type) {
 {{- range $u.FileVariants }}
 	case {{ . }}:

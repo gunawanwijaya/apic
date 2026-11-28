@@ -70,7 +70,11 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 			return &{{ .TypeName }}{}
 {{- end }}
 		default:
+{{- if $iu.DefaultVariant }}
+			return &{{ $iu.DefaultVariant }}{}
+{{- else }}
 			return nil
+{{- end }}
 		}
 	})
 {{- else if $iu.OverlapCases }}

@@ -36,6 +36,7 @@ type emitter struct {
 	hasMultipartBool  bool
 	hasSSE            bool
 	hasNDJSON         bool
+	hasJSONSeq        bool
 	hasBinaryResp     bool
 	hasBearerAuth     bool
 }
@@ -211,13 +212,28 @@ func baseMediaType(ct string) string {
 	return strings.TrimSpace(b)
 }
 
-func lookupMediaType(content map[string]*openapi.MediaType, target string) *openapi.MediaType {
-	if mt := content[target]; mt != nil {
+func (e *emitter) derefMediaType(mt *openapi.MediaType) *openapi.MediaType {
+	if mt == nil {
+		return nil
+	}
+	if strings.HasPrefix(mt.Ref, "#/components/mediaTypes/") && e.doc != nil && e.doc.Components != nil {
+		name := strings.TrimPrefix(mt.Ref, "#/components/mediaTypes/")
+		if target := e.doc.Components.MediaTypes[name]; target != nil {
+			return target
+		}
+	}
+	return mt
+}
+
+func (e *emitter) lookupMediaType(content map[string]*openapi.MediaType, target string) *openapi.MediaType {
+	if mt := e.derefMediaType(content[target]); mt != nil {
 		return mt
 	}
 	for _, ct := range sortedKeys(content) {
-		if baseMediaType(ct) == target && content[ct] != nil {
-			return content[ct]
+		if baseMediaType(ct) == target {
+			if mt := e.derefMediaType(content[ct]); mt != nil {
+				return mt
+			}
 		}
 	}
 	return nil
@@ -228,7 +244,7 @@ func (e *emitter) requestBodySchema(op *openapi.Operation) *openapi.Schema {
 		return nil
 	}
 	for _, ct := range []string{"application/json", "multipart/form-data"} {
-		if mt := lookupMediaType(op.RequestBody.Content, ct); mt != nil && mt.Schema != nil {
+		if mt := e.lookupMediaType(op.RequestBody.Content, ct); mt != nil && mt.Schema != nil {
 			if mt.Schema.Ref != "" && e.doc.Components != nil {
 				if target := e.doc.Components.Schemas[refName(mt.Schema.Ref)]; target != nil {
 					return target

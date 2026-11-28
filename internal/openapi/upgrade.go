@@ -1,0 +1,153 @@
+package openapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// UpgradeOptions configures target OpenAPI dialect emission.
+type UpgradeOptions struct {
+	// Target controls the output OpenAPI version ("", "3.2", "3.2.1" -> "3.2.1"; "3.1", "3.1.0", "3.1.1" -> "3.1.1").
+	Target string
+}
+
+// ParseAndUpgrade upgrades any Swagger 2.0, OpenAPI 3.0.x, 3.1.x, or 3.2.x JSON payload
+// into a normalized OpenAPI Document.
+func ParseAndUpgrade(raw []byte, opts UpgradeOptions) (*Document, error) {
+	upgraded, err := UpgradeBytes(raw, opts)
+	if err != nil {
+		return nil, err
+	}
+	var doc Document
+	if err := json.Unmarshal(upgraded, &doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+// ClampTarget adjusts an already-compiled Document to match Target ("3.2" default or "3.1").
+func ClampTarget(doc *Document, target string) error {
+	if doc == nil {
+		return nil
+	}
+	norm, err := normalizeTarget(target)
+	if err != nil {
+		return err
+	}
+	if norm == Version32 {
+		doc.OpenAPI = Version32
+		return nil
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	clamped, err := UpgradeBytes(raw, UpgradeOptions{Target: "3.1"})
+	if err != nil {
+		return err
+	}
+	var out Document
+	if err := json.Unmarshal(clamped, &out); err != nil {
+		return err
+	}
+	*doc = out
+	return nil
+}
+
+// UpgradeBytes rewrites a raw JSON specification (Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x)
+// into canonical OpenAPI 3.2.1 (or 3.1.1 when opts.Target == "3.1").
+func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
+	targetVer, err := normalizeTarget(opts.Target)
+	if err != nil {
+		return nil, err
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var rootAny any
+	if err := dec.Decode(&rootAny); err != nil {
+		return nil, fmt.Errorf("decode spec JSON: %w", err)
+	}
+	root, ok := rootAny.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("spec root must be a JSON object")
+	}
+
+	swagVer, _ := root["swagger"].(string)
+	oasVer, _ := root["openapi"].(string)
+
+	switch {
+	case strings.HasPrefix(strings.TrimSpace(swagVer), "2."):
+		upgradeSwagger2To30(root)
+		upgrade30To32(root)
+	case strings.HasPrefix(strings.TrimSpace(oasVer), "3.0"):
+		upgrade30To32(root)
+	case strings.HasPrefix(strings.TrimSpace(oasVer), "3.1"), strings.HasPrefix(strings.TrimSpace(oasVer), "3.2"):
+		upgrade31To32(root)
+	case swagVer == "" && oasVer == "":
+		return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
+	default:
+		if swagVer != "" {
+			return nil, fmt.Errorf("unsupported swagger version %q", swagVer)
+		}
+		return nil, fmt.Errorf("unsupported openapi version %q", oasVer)
+	}
+
+	if targetVer == Version31 {
+		clampMapTo31(root)
+		root["openapi"] = Version31
+	} else {
+		root["openapi"] = Version32
+	}
+
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
+func normalizeTarget(t string) (string, error) {
+	switch strings.TrimSpace(t) {
+	case "", "3.2", "3.2.0", "3.2.1":
+		return Version32, nil
+	case "3.1", "3.1.0", "3.1.1":
+		return Version31, nil
+	default:
+		return "", fmt.Errorf("unsupported target version %q (valid: 3.2, 3.1)", t)
+	}
+}
+
+func ensureComponents(root map[string]any) map[string]any {
+	if c, ok := root["components"].(map[string]any); ok && c != nil {
+		return c
+	}
+	c := make(map[string]any)
+	root["components"] = c
+	return c
+}
+
+func toStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, elem := range arr {
+		if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
+func slicesContainsFold(list []string, target string) bool {
+	for _, item := range list {
+		if strings.EqualFold(baseMedia(item), target) {
+			return true
+		}
+	}
+	return false
+}

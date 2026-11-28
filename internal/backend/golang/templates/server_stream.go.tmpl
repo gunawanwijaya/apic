@@ -1,10 +1,12 @@
 {{ define "server_stream" -}}
 {{- if .EnableServer }}
 {{- if .HasStream }}
-func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, status int, contentType string, sse bool, fn func(*http.Request, func(any) error) error) {
+func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, status int, contentType, mode string, fn func(*http.Request, func(any) error) error) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 {{ template "server_path_token" . }}
 		rc := http.NewResponseController(w)
+		sse := mode == "sse"
+		jsonSeq := mode == "jsonseq"
 		started := false
 		emit := func(v any) error {
 			raw, err := json.Marshal(v)
@@ -20,7 +22,8 @@ func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, 
 				w.WriteHeader(status)
 				started = true
 			}
-			if sse {
+			switch {
+			case sse:
 				if _, err := w.Write([]byte("data: ")); err != nil {
 					return err
 				}
@@ -30,7 +33,17 @@ func (_apicRuntime) handleStream(s *Server, mux *http.ServeMux, pattern string, 
 				if _, err := w.Write([]byte("\n\n")); err != nil {
 					return err
 				}
-			} else {
+			case jsonSeq:
+				if _, err := w.Write([]byte{0x1e}); err != nil {
+					return err
+				}
+				if _, err := w.Write(raw); err != nil {
+					return err
+				}
+				if _, err := w.Write([]byte("\n")); err != nil {
+					return err
+				}
+			default:
 				if _, err := w.Write(raw); err != nil {
 					return err
 				}

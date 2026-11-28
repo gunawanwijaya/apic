@@ -94,6 +94,7 @@ type unionView struct {
 	Variants           []variantTagView
 	DiscriminatorProp  string
 	DiscriminatorCases []discriminatorCase
+	DefaultVariant     string
 	ConstRule          *constUnionView
 	OverlapCases       []overlapCase
 	HasFile            bool
@@ -121,6 +122,7 @@ type inlineUnionView struct {
 	Variants           []variantTagView
 	DiscriminatorProp  string
 	DiscriminatorCases []discriminatorCase
+	DefaultVariant     string
 	OverlapCases       []overlapCase
 	Branches           []inlineBranchView
 	HasFile            bool
@@ -220,7 +222,8 @@ type methodView struct {
 	ResponseEmpty          bool
 	ResponseBinary         bool
 	BinaryContentType      string
-	StreamMode             string // "", "sse", or "ndjson"
+	StreamMode             string // "", "sse", "ndjson", or "jsonseq"
+	StreamContentType      string
 	RequireAuth            bool
 	SecuritySchemesLiteral string
 }

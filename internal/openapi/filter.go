@@ -27,7 +27,9 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 
 	out := &Document{
 		OpenAPI:      doc.OpenAPI,
+		Self:         doc.Self,
 		Info:         doc.Info,
+		Tags:         doc.Tags,
 		Servers:      doc.Servers,
 		Security:     doc.Security,
 		Webhooks:     doc.Webhooks,
@@ -68,12 +70,16 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 
 	var srcSchemas map[string]*Schema
 	var secSchemes map[string]*SecurityScheme
+	var srcMediaTypes map[string]*MediaType
 	if doc.Components != nil {
 		srcSchemas = doc.Components.Schemas
 		secSchemes = doc.Components.SecuritySchemes
+		srcMediaTypes = doc.Components.MediaTypes
 	}
 
 	reachable := make(map[string]bool)
+	reachableMedia := make(map[string]bool)
+
 	var visitSchema func(s *Schema)
 	visitSchema = func(s *Schema) {
 		if s == nil {
@@ -89,6 +95,13 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		if s.Discriminator != nil {
 			for _, ref := range s.Discriminator.Mapping {
 				name := strings.TrimPrefix(ref, "#/components/schemas/")
+				if !reachable[name] {
+					reachable[name] = true
+					visitSchema(srcSchemas[name])
+				}
+			}
+			if dm := s.Discriminator.DefaultMapping; dm != "" {
+				name := strings.TrimPrefix(dm, "#/components/schemas/")
 				if !reachable[name] {
 					reachable[name] = true
 					visitSchema(srcSchemas[name])
@@ -111,18 +124,39 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 
+	var visitMediaType func(mt *MediaType)
+	visitMediaType = func(mt *MediaType) {
+		if mt == nil {
+			return
+		}
+		if strings.HasPrefix(mt.Ref, "#/components/mediaTypes/") {
+			name := strings.TrimPrefix(mt.Ref, "#/components/mediaTypes/")
+			if !reachableMedia[name] {
+				reachableMedia[name] = true
+				visitMediaType(srcMediaTypes[name])
+			}
+		}
+		visitSchema(mt.Schema)
+		visitSchema(mt.ItemSchema)
+	}
+
+	visitParam := func(p Parameter) {
+		visitSchema(p.Schema)
+		for _, mt := range p.Content {
+			visitMediaType(mt)
+		}
+	}
+
 	visitOp := func(op *Operation) {
 		if op == nil {
 			return
 		}
 		for _, p := range op.Parameters {
-			visitSchema(p.Schema)
+			visitParam(p)
 		}
 		if op.RequestBody != nil {
 			for _, mt := range op.RequestBody.Content {
-				if mt != nil {
-					visitSchema(mt.Schema)
-				}
+				visitMediaType(mt)
 			}
 		}
 		for _, resp := range op.Responses {
@@ -131,17 +165,14 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			}
 			visitSchema(resp.XUnwrapped)
 			for _, mt := range resp.Content {
-				if mt != nil {
-					visitSchema(mt.Schema)
-					visitSchema(mt.ItemSchema)
-				}
+				visitMediaType(mt)
 			}
 		}
 	}
 
 	for _, item := range out.Paths {
 		for _, p := range item.Parameters {
-			visitSchema(p.Schema)
+			visitParam(p)
 		}
 		for _, mo := range item.Operations() {
 			visitOp(mo.Op)
@@ -152,7 +183,7 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 			continue
 		}
 		for _, p := range item.Parameters {
-			visitSchema(p.Schema)
+			visitParam(p)
 		}
 		for _, mo := range item.Operations() {
 			visitOp(mo.Op)
@@ -165,15 +196,35 @@ func Filter(doc *Document, methods []string, includeWebhooks bool) (*Document, e
 		}
 	}
 
+	// Preserve InputFile if present and referenced by any file-bearing schema or inline binary upload.
+	if inFile := srcSchemas["InputFile"]; inFile != nil && inFile.XKind == "file" && !reachable["InputFile"] {
+		for name := range reachable {
+			if sc := srcSchemas[name]; sc != nil && sc.XKind == "file" {
+				reachable["InputFile"] = true
+				break
+			}
+		}
+	}
+
 	keptSchemas := make(map[string]*Schema, len(reachable))
 	for name := range reachable {
 		if s := srcSchemas[name]; s != nil {
 			keptSchemas[name] = s
 		}
 	}
+	var keptMedia map[string]*MediaType
+	if len(reachableMedia) > 0 {
+		keptMedia = make(map[string]*MediaType, len(reachableMedia))
+		for name := range reachableMedia {
+			if mt := srcMediaTypes[name]; mt != nil {
+				keptMedia[name] = mt
+			}
+		}
+	}
 	out.Components = &Components{
 		Schemas:         keptSchemas,
 		SecuritySchemes: secSchemes,
+		MediaTypes:      keptMedia,
 	}
 	return out, nil
 }
@@ -214,12 +265,26 @@ func filterPathItem(path string, item *PathItem, allow map[string]string, matche
 		return nil
 	}
 
+	var keptAdditional map[string]*Operation
+	for verb, op := range item.AdditionalOperations {
+		if kept := keepOp(strings.ToUpper(strings.TrimSpace(verb)), op); kept != nil {
+			if keptAdditional == nil {
+				keptAdditional = make(map[string]*Operation)
+			}
+			keptAdditional[verb] = kept
+		}
+	}
+
 	cp := &PathItem{
-		Get:    keepOp("GET", item.Get),
-		Put:    keepOp("PUT", item.Put),
-		Post:   keepOp("POST", item.Post),
-		Delete: keepOp("DELETE", item.Delete),
-		Patch:  keepOp("PATCH", item.Patch),
+		Summary:              item.Summary,
+		Description:          item.Description,
+		Get:                  keepOp("GET", item.Get),
+		Put:                  keepOp("PUT", item.Put),
+		Post:                 keepOp("POST", item.Post),
+		Delete:               keepOp("DELETE", item.Delete),
+		Patch:                keepOp("PATCH", item.Patch),
+		Query:                keepOp("QUERY", item.Query),
+		AdditionalOperations: keptAdditional,
 	}
 	if len(cp.Operations()) == 0 {
 		return nil

@@ -23,6 +23,19 @@ func TestCLIFormatsAndErrors(t *testing.T) {
 	if err := runSpec([]string{"-format", "telegram/bot", "-in", dir, "-out", specPath}); err != nil {
 		t.Fatalf("runSpec: %v", err)
 	}
+	rawSpec, _ := os.ReadFile(specPath)
+	if !strings.Contains(string(rawSpec), `"openapi": "3.2.1"`) {
+		t.Fatalf("expected OpenAPI 3.2.1 output by default, got:\n%s", string(rawSpec))
+	}
+
+	spec31Path := filepath.Join(t.TempDir(), "openapi31.json")
+	if err := runSpec([]string{"-format", "telegram/bot", "-in", dir, "-out", spec31Path, "-target", "3.1"}); err != nil {
+		t.Fatalf("runSpec -target 3.1: %v", err)
+	}
+	rawSpec31, _ := os.ReadFile(spec31Path)
+	if !strings.Contains(string(rawSpec31), `"openapi": "3.1.1"`) {
+		t.Fatalf("expected OpenAPI 3.1.1 output with -target 3.1, got:\n%s", string(rawSpec31))
+	}
 
 	genPath := filepath.Join(t.TempDir(), "sdk_gen.go")
 	if err := runGen([]string{"-in", specPath, "-out", genPath, "-pkg", "demo", "-components", "client,webhook", "-methods", "getMe"}); err != nil {
@@ -40,6 +53,62 @@ func TestCLIFormatsAndErrors(t *testing.T) {
 	}
 }
 
+func TestCLIUpgradeAndLegacySwagger2GenAndDiff(t *testing.T) {
+	tmp := t.TempDir()
+	swag2Path := filepath.Join(tmp, "swagger.json")
+	upgradedPath := filepath.Join(tmp, "openapi.json")
+	genPath := filepath.Join(tmp, "pet_gen.go")
+
+	swag2 := `{
+		"swagger": "2.0",
+		"info": { "title": "Pet API", "version": "1.0.0" },
+		"host": "pets.example.com",
+		"basePath": "/v1",
+		"schemes": ["https"],
+		"produces": ["application/json"],
+		"definitions": {
+			"Pet": {
+				"type": "object",
+				"required": ["id"],
+				"properties": {
+					"id": { "type": "integer", "format": "int64" },
+					"nick": { "type": "string", "x-nullable": true }
+				}
+			}
+		},
+		"paths": {
+			"/pets/{id}": {
+				"get": {
+					"operationId": "getPet",
+					"parameters": [
+						{ "name": "id", "in": "path", "required": true, "type": "integer", "format": "int64" }
+					],
+					"responses": {
+						"200": { "description": "OK", "schema": { "$ref": "#/definitions/Pet" } }
+					}
+				}
+			}
+		}
+	}`
+	_ = os.WriteFile(swag2Path, []byte(swag2), 0o644)
+
+	// 1. Direct `apic gen` on Swagger 2.0 auto-upgrades in memory
+	if err := runGen([]string{"-in", swag2Path, "-out", genPath, "-pkg", "pet"}); err != nil {
+		t.Fatalf("runGen directly on Swagger 2.0 failed: %v", err)
+	}
+
+	// 2. `apic upgrade` writes OpenAPI 3.2.1 to disk
+	if err := runUpgrade([]string{"-in", swag2Path, "-out", upgradedPath}); err != nil {
+		t.Fatalf("runUpgrade failed: %v", err)
+	}
+
+	// 3. `apic diff` between Swagger 2.0 and upgraded OpenAPI 3.2.1 has zero semantic changes
+	var diffOut bytes.Buffer
+	if err := runDiff([]string{"-fail-on-breaking", swag2Path, upgradedPath}, &diffOut); err != nil {
+		t.Fatalf("expected zero diff between Swagger 2.0 and upgraded 3.2.1, got err=%v:\n%s", err, diffOut.String())
+	}
+}
+
 func TestCLIDiff(t *testing.T) {
 	tmp := t.TempDir()
 	oldPath := filepath.Join(tmp, "old.json")
@@ -54,26 +123,24 @@ func TestCLIDiff(t *testing.T) {
 		}
 	}`
 	newSpec := `{
-		"openapi": "3.1.0",
+		"openapi": "3.2.1",
 		"info": { "title": "Demo", "version": "2.0.0" },
 		"paths": {
-			"/ping": { "get": { "operationId": "ping", "responses": { "200": { "description": "OK" } } } },
-			"/extra": { "post": { "operationId": "addExtra", "responses": { "201": { "description": "Created" } } } }
+			"/ping": { "get": { "operationId": "ping", "responses": { "200": {} } } },
+			"/extra": { "query": { "operationId": "queryExtra", "responses": { "200": {} } } }
 		}
 	}`
 	_ = os.WriteFile(oldPath, []byte(oldSpec), 0o644)
 	_ = os.WriteFile(newPath, []byte(newSpec), 0o644)
 
-	// Text diff succeeds without -fail-on-breaking
 	var textOut bytes.Buffer
 	if err := runDiff([]string{oldPath, newPath}, &textOut); err != nil {
 		t.Fatalf("runDiff text: %v", err)
 	}
-	if !strings.Contains(textOut.String(), "DELETE /gone") || !strings.Contains(textOut.String(), "POST /extra") {
+	if !strings.Contains(textOut.String(), "DELETE /gone") || !strings.Contains(textOut.String(), "QUERY /extra") {
 		t.Fatalf("unexpected text diff:\n%s", textOut.String())
 	}
 
-	// JSON diff with -fail-on-breaking writes valid JSON and returns breaking error
 	var jsonOut bytes.Buffer
 	err := runDiff([]string{"-json", "-fail-on-breaking", oldPath, newPath}, &jsonOut)
 	if err == nil || !strings.Contains(err.Error(), "1 breaking change") {
@@ -87,13 +154,11 @@ func TestCLIDiff(t *testing.T) {
 		t.Fatalf("unexpected DiffReport: %+v", rep)
 	}
 
-	// Identical specs pass -fail-on-breaking
 	var sameOut bytes.Buffer
 	if err := runDiff([]string{"-fail-on-breaking", oldPath, oldPath}, &sameOut); err != nil {
 		t.Fatalf("expected clean diff on identical specs, got: %v", err)
 	}
 
-	// Bad arity returns usage error
 	if err := runDiff([]string{oldPath}, &sameOut); err == nil {
 		t.Fatal("expected usage error when missing second file")
 	}
@@ -102,14 +167,14 @@ func TestCLIDiff(t *testing.T) {
 func TestFormatVersion(t *testing.T) {
 	info := &debug.BuildInfo{
 		GoVersion: "go1.26.0",
-		Main:      debug.Module{Version: "v0.3.0"},
+		Main:      debug.Module{Version: "v0.4.0"},
 		Settings: []debug.BuildSetting{
 			{Key: "vcs.revision", Value: "0123456789abcdef9999"},
 			{Key: "vcs.modified", Value: "true"},
 		},
 	}
 	got := formatVersion(info, true)
-	want := "apic v0.3.0 (0123456789ab-dirty, go1.26.0)"
+	want := "apic v0.4.0 (0123456789ab-dirty, go1.26.0)"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

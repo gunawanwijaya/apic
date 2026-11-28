@@ -17,7 +17,7 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 {{- $errRet := "nil, " -}}
 {{- if .StreamMode }}{{ $errRet = "" }}{{ else if .ResponseBinary }}{{ $errRet = "nil, \"\", " }}{{ end }}
 {{- if .StreamMode }}
-	_apic.handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8", true{{ else }}"application/x-ndjson", false{{ end }}, func(r *http.Request, emit func(any) error) error {
+	_apic.handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8"{{ else }}{{ printf "%q" .StreamContentType }}{{ end }}, {{ printf "%q" .StreamMode }}, func(r *http.Request, emit func(any) error) error {
 {{- else if .ResponseBinary }}
 	_apic.handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request) (io.ReadCloser, string, error) {
 {{- else }}

@@ -43,6 +43,7 @@ type templateData struct {
 	HasStream        bool
 	HasSSE           bool
 	HasNDJSON        bool
+	HasJSONSeq       bool
 	HasBinaryResp    bool
 	EnableClient     bool
 	EnableServer     bool
@@ -53,7 +54,7 @@ type templateData struct {
 	Webhooks         []webhookView
 }
 
-// Generate compiles any normalized OpenAPI 3.1.0 Document into a single gofmt-formatted Go source file.
+// Generate compiles any normalized OpenAPI Document into a single gofmt-formatted Go source file.
 func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	if opts.Package == "" {
 		opts.Package = "sdk"
@@ -77,7 +78,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	methods := e.buildMethods(securitySchemes)
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
-	hasStream := e.hasSSE || e.hasNDJSON
+	hasStream := e.hasSSE || e.hasNDJSON || e.hasJSONSeq
 
 	inlineUnions := make([]inlineUnionView, 0, len(e.inlineOrder))
 	for _, iu := range e.inlineOrder {
@@ -87,7 +88,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	hasFileType := false
 	if filteredDoc.Components != nil {
 		for _, s := range filteredDoc.Components.Schemas {
-			if s.XKind == "file" {
+			if s != nil && s.XKind == "file" {
 				hasFileType = true
 				break
 			}
@@ -155,6 +156,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		HasStream:        hasStream,
 		HasSSE:           e.hasSSE,
 		HasNDJSON:        e.hasNDJSON,
+		HasJSONSeq:       e.hasJSONSeq,
 		HasBinaryResp:    e.hasBinaryResp,
 		EnableClient:     enableClient,
 		EnableServer:     enableServer,
