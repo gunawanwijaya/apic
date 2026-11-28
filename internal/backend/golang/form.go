@@ -99,16 +99,16 @@ func (e *emitter) buildQueryStringBinding(
 					writeLine(&dec, "\t\t}")
 				}
 				return &queryStringView{
-					FieldName:  goName,
-					GoType:     goType,
-					Required:   p.Required,
-					EncodeBody: strings.TrimRight(enc.String(), "\n"),
-					DecodeBody: strings.TrimRight(dec.String(), "\n"),
-				}, &fieldView{
-					Name:    goName,
-					Type:    goType,
-					JSONTag: "-",
-				}, nil, nil
+						FieldName:  goName,
+						GoType:     goType,
+						Required:   p.Required,
+						EncodeBody: strings.TrimRight(enc.String(), "\n"),
+						DecodeBody: strings.TrimRight(dec.String(), "\n"),
+					}, &fieldView{
+						Name:    goName,
+						Type:    goType,
+						JSONTag: "-",
+					}, nil, nil
 			}
 		}
 	}
@@ -146,16 +146,16 @@ func (e *emitter) buildQueryStringBinding(
 	writeLine(&dec, "\t\t\t}")
 	writeLine(&dec, "\t\t}")
 	return &queryStringView{
-		FieldName:  goName,
-		GoType:     "map[string]string",
-		Required:   p.Required,
-		EncodeBody: strings.TrimRight(enc.String(), "\n"),
-		DecodeBody: strings.TrimRight(dec.String(), "\n"),
-	}, &fieldView{
-		Name:    goName,
-		Type:    "map[string]string",
-		JSONTag: "-",
-	}, nil, nil
+			FieldName:  goName,
+			GoType:     "map[string]string",
+			Required:   p.Required,
+			EncodeBody: strings.TrimRight(enc.String(), "\n"),
+			DecodeBody: strings.TrimRight(dec.String(), "\n"),
+		}, &fieldView{
+			Name:    goName,
+			Type:    "map[string]string",
+			JSONTag: "-",
+		}, nil, nil
 }
 
 func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, wireName, goType, indent string) {
