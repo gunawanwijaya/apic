@@ -12,6 +12,8 @@ import (
 )
 
 var (
+	unionStringRe  = regexp.MustCompile(`(?i)\b(?:can be|either)\b[^.]*\ba String\b`)
+	unionArrayRe   = regexp.MustCompile(`(?i)\b(?:can be|either)\b[^.]*\ban Array of ([A-Za-z0-9_]+)\b`)
 	intConstRe     = regexp.MustCompile(`(?i)\balways\s+[*_]?(-?[0-9]+)[*_]?(?:[. ,;]|$)`)
 	headingRe      = regexp.MustCompile(`(?m)^#\s+([A-Za-z0-9_]+)\s*$`)
 	versionRe      = regexp.MustCompile(`Bot API\s+([0-9]+\.[0-9]+)`)
@@ -221,6 +223,22 @@ func parseTypeShard(name, md string, typeNames map[string]string) (*openapi.Sche
 		}
 	}
 	if len(variants) > 0 {
+		var mixed []*openapi.Schema
+		if unionStringRe.MatchString(desc) {
+			mixed = append(mixed, &openapi.Schema{Type: "string"})
+		}
+		for _, m := range unionArrayRe.FindAllStringSubmatch(desc, -1) {
+			for _, canonical := range typeNames {
+				if strings.EqualFold(canonical, m[1]) {
+					mixed = append(mixed, &openapi.Schema{
+						Type:  "array",
+						Items: &openapi.Schema{Ref: "#/components/schemas/" + canonical},
+					})
+					break
+				}
+			}
+		}
+		variants = append(mixed, variants...)
 		return &openapi.Schema{
 			Description: desc,
 			OneOf:       variants,
@@ -505,26 +523,27 @@ func inferDiscriminators(doc *openapi.Document, rawDescs map[string]map[string]s
 	tryAttach := func(s *openapi.Schema) {
 		for _, prop := range candidates {
 			mapping := make(map[string]string, len(s.OneOf))
-			allMatched := true
+			refCount := 0
+			allRefsMatched := true
 			for _, v := range s.OneOf {
 				if v.Ref == "" {
-					allMatched = false
-					break
+					continue
 				}
+				refCount++
 				vName := strings.TrimPrefix(v.Ref, "#/components/schemas/")
 				vSchema := schemas[vName]
 				if vSchema == nil || vSchema.Properties[prop] == nil {
-					allMatched = false
+					allRefsMatched = false
 					break
 				}
 				val, ok := vSchema.Properties[prop].Const.(string)
 				if !ok || val == "" {
-					allMatched = false
+					allRefsMatched = false
 					break
 				}
 				mapping[val] = v.Ref
 			}
-			if allMatched && len(mapping) == len(s.OneOf) {
+			if refCount >= 2 && allRefsMatched && len(mapping) == refCount {
 				s.Discriminator = &openapi.Discriminator{
 					PropertyName: prop,
 					Mapping:      mapping,

@@ -50,11 +50,18 @@ type fieldView struct {
 	JSONTag string
 }
 
+type definedVariantView struct {
+	TypeName       string
+	UnderlyingType string
+	PrefixCond     string
+}
+
 type unionView struct {
 	Name               string
 	Doc                string
 	VariantIface       string
 	MarkerMethod       string
+	DefinedTypes       []definedVariantView
 	Variants           []variantTagView
 	DiscriminatorProp  string
 	DiscriminatorCases []discriminatorCase
@@ -91,6 +98,7 @@ type inlineUnionView struct {
 	AllRefs            bool
 	VariantIface       string
 	MarkerMethod       string
+	DefinedTypes       []definedVariantView
 	Variants           []variantTagView
 	DiscriminatorProp  string
 	DiscriminatorCases []discriminatorCase
@@ -345,25 +353,68 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema) unionView {
 		}
 	}
 
-	var variantNames []string
+	var objVariantNames []string
 	for _, sub := range s.OneOf {
-		vName := refName(sub.Ref)
-		variantNames = append(variantNames, vName)
+		if sub.Ref != "" && !e.isFileSchemaRef(sub) {
+			vName := refName(sub.Ref)
+			objVariantNames = append(objVariantNames, vName)
+			u.Variants = append(u.Variants, variantTagView{
+				TypeName: vName,
+				Tag:      tagByType[vName],
+			})
+			continue
+		}
+		dv := e.allocDefinedVariant(name, sub)
+		u.DefinedTypes = append(u.DefinedTypes, dv)
 		u.Variants = append(u.Variants, variantTagView{
-			TypeName: vName,
-			Tag:      tagByType[vName],
+			TypeName: dv.TypeName,
+			Tag:      "",
 		})
 	}
 
 	if u.DiscriminatorProp != "" {
 		return u
 	}
-	if cr := e.detectIntConstUnion(variantNames); cr != nil {
+	if cr := e.detectIntConstUnion(objVariantNames); cr != nil {
 		u.ConstRule = cr
 		return u
 	}
-	u.OverlapCases = e.buildOverlapCases(variantNames)
+	if len(objVariantNames) > 0 {
+		u.OverlapCases = e.buildOverlapCases(objVariantNames)
+	}
 	return u
+}
+
+func (e *emitter) allocDefinedVariant(unionName string, sub *openapi.Schema) definedVariantView {
+	goT := e.valueGoType(unionName, sub)
+	kind := sub.Type
+	suffix := toExportedIdent(goT)
+	if e.isFileSchemaRef(sub) {
+		kind = "file"
+		suffix = "InputFile"
+	} else if sub.Type == "array" {
+		elemT := e.valueGoType(unionName, sub.Items)
+		if elemT == unionName {
+			suffix = "Slice"
+		} else {
+			suffix = toExportedIdent(strings.TrimPrefix(elemT, "[]")) + "Slice"
+		}
+	}
+	tName := e.uniqueTypeName(unionName + suffix)
+	return definedVariantView{
+		TypeName:       tName,
+		UnderlyingType: goT,
+		PrefixCond:     jsonPrefixCondition(kind),
+	}
+}
+
+func (e *emitter) uniqueTypeName(base string) string {
+	cand := base
+	for n := 2; e.usedNames[cand]; n++ {
+		cand = fmt.Sprintf("%s%d", base, n)
+	}
+	e.usedNames[cand] = true
+	return cand
 }
 
 func (e *emitter) detectIntConstUnion(variants []string) *constUnionView {
@@ -622,8 +673,7 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 		return existing.Name
 	}
 
-	allRefs := true
-	var variants []string
+	var objVariants []string
 	var uBranches []inlineBranchView
 	var nameParts []string
 	seenBranchFields := make(map[string]int)
@@ -631,10 +681,8 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 	for _, b := range branches {
 		goT := e.valueGoType("", b)
 		isObjRef := b.Ref != "" && !e.isFileSchemaRef(b)
-		if !isObjRef {
-			allRefs = false
-		} else {
-			variants = append(variants, goT)
+		if isObjRef {
+			objVariants = append(objVariants, goT)
 		}
 		kind := b.Type
 		if e.isFileSchemaRef(b) {
@@ -655,15 +703,16 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 		nameParts = append(nameParts, fName)
 	}
 
-	name := e.pickInlineUnionName(propHint, allRefs, nameParts)
+	useVariantIface := len(objVariants) == len(branches) || len(objVariants) >= 2
+	name := e.pickInlineUnionName(propHint, useVariantIface, nameParts)
 	iu := &inlineUnionView{
 		Name:         name,
-		AllRefs:      allRefs,
+		AllRefs:      useVariantIface,
 		VariantIface: name + "Variant",
 		MarkerMethod: "is" + name + "Variant",
 		Branches:     uBranches,
 	}
-	if allRefs {
+	if useVariantIface {
 		tagByType := make(map[string]string)
 		if s.Discriminator != nil && len(s.Discriminator.Mapping) > 0 {
 			iu.DiscriminatorProp = s.Discriminator.PropertyName
@@ -676,14 +725,24 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema) string 
 				})
 			}
 		}
-		for _, vName := range variants {
+		for _, b := range branches {
+			if b.Ref != "" && !e.isFileSchemaRef(b) {
+				vName := refName(b.Ref)
+				iu.Variants = append(iu.Variants, variantTagView{
+					TypeName: vName,
+					Tag:      tagByType[vName],
+				})
+				continue
+			}
+			dv := e.allocDefinedVariant(name, b)
+			iu.DefinedTypes = append(iu.DefinedTypes, dv)
 			iu.Variants = append(iu.Variants, variantTagView{
-				TypeName: vName,
-				Tag:      tagByType[vName],
+				TypeName: dv.TypeName,
+				Tag:      "",
 			})
 		}
-		if iu.DiscriminatorProp == "" {
-			iu.OverlapCases = e.buildOverlapCases(variants)
+		if iu.DiscriminatorProp == "" && len(objVariants) > 0 {
+			iu.OverlapCases = e.buildOverlapCases(objVariants)
 		}
 	}
 	e.inlineByKey[key] = iu

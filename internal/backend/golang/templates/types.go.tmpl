@@ -70,21 +70,74 @@ func (_apicRuntime) marshalRawOrNull(raw json.RawMessage) ([]byte, error) {
 	return []byte("null"), nil
 }
 
+func (_apicRuntime) skipJSONString(b []byte, i int) int {
+	for i++; i < len(b); i++ {
+		if b[i] == '\\' {
+			i++
+			continue
+		}
+		if b[i] == '"' {
+			return i + 1
+		}
+	}
+	return len(b)
+}
+
 func (_apicRuntime) marshalVariant(v any, discProp, discConst string) ([]byte, error) {
 	raw, err := json.Marshal(v)
-	if err != nil || discProp == "" || discConst == "" {
+	if err != nil || discProp == "" || discConst == "" || len(raw) < 2 || raw[0] != '{' {
 		return raw, err
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return raw, nil
+	propTok, _ := json.Marshal(discProp)
+	valTok, _ := json.Marshal(discConst)
+
+	depth := 0
+	for i := 0; i < len(raw); {
+		switch raw[i] {
+		case '"':
+			end := _apic.skipJSONString(raw, i)
+			if depth == 1 && end < len(raw) && raw[end] == ':' && bytes.Equal(raw[i:end], propTok) {
+				vStart := end + 1
+				if bytes.HasPrefix(raw[vStart:], []byte(`""`)) && (vStart+2 == len(raw) || raw[vStart+2] == ',' || raw[vStart+2] == '}') {
+					out := make([]byte, 0, len(raw)-2+len(valTok))
+					out = append(out, raw[:vStart]...)
+					out = append(out, valTok...)
+					out = append(out, raw[vStart+2:]...)
+					return out, nil
+				}
+				if bytes.HasPrefix(raw[vStart:], []byte("null")) && (vStart+4 == len(raw) || raw[vStart+4] == ',' || raw[vStart+4] == '}') {
+					out := make([]byte, 0, len(raw)-4+len(valTok))
+					out = append(out, raw[:vStart]...)
+					out = append(out, valTok...)
+					out = append(out, raw[vStart+4:]...)
+					return out, nil
+				}
+				return raw, nil
+			}
+			i = end
+		case '{', '[':
+			depth++
+			i++
+		case '}', ']':
+			depth--
+			i++
+		default:
+			i++
+		}
 	}
-	if existing, ok := obj[discProp]; !ok || string(bytes.TrimSpace(existing)) == `""` {
-		tagBytes, _ := json.Marshal(discConst)
-		obj[discProp] = tagBytes
-		return json.Marshal(obj)
+
+	out := make([]byte, 0, len(raw)+len(propTok)+len(valTok)+2)
+	out = append(out, '{')
+	out = append(out, propTok...)
+	out = append(out, ':')
+	out = append(out, valTok...)
+	if len(raw) > 2 {
+		out = append(out, ',')
+		out = append(out, raw[1:]...)
+	} else {
+		out = append(out, '}')
 	}
-	return raw, nil
+	return out, nil
 }
 {{- end }}
 
@@ -188,6 +241,9 @@ type {{ .Struct.Name }} struct {
 
 {{ else if .Union -}}
 {{- $u := .Union -}}
+{{- range $u.DefinedTypes }}
+type {{ .TypeName }} {{ .UnderlyingType }}
+{{ end -}}
 {{- if $u.Doc }}
 // {{ $u.Name }}: {{ $u.Doc }}
 {{- end }}
@@ -211,6 +267,31 @@ func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
 }
 
 func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
+{{- if $u.DefinedTypes }}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	u.Raw = append(u.Raw[:0], trimmed...)
+{{- range $u.DefinedTypes }}
+{{- if .PrefixCond }}
+	if {{ .PrefixCond }} {
+		var v {{ .TypeName }}
+		if err := json.Unmarshal(trimmed, &v); err == nil {
+			u.Value = v
+			return nil
+		}
+	}
+{{- end }}
+{{- end }}
+{{- if or $u.DiscriminatorProp $u.ConstRule $u.OverlapCases }}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("cannot unmarshal %s into {{ $u.Name }}", string(trimmed))
+	}
+{{- else }}
+	return fmt.Errorf("cannot unmarshal %s into {{ $u.Name }}", string(trimmed))
+{{- end }}
+{{- end }}
 {{- if $u.DiscriminatorProp }}
 	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
 		switch tag {
@@ -223,6 +304,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 		}
 	})
 {{- else if $u.ConstRule }}
+{{- if not $u.DefinedTypes }}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -231,6 +313,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 	if trimmed[0] != '{' {
 		return nil
 	}
+{{- end }}
 	var peek struct {
 		Field *int64 `json:{{ printf "%q" $u.ConstRule.JSONField }}`
 	}
@@ -251,7 +334,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 	}
 	u.Value = v
 	return nil
-{{- else }}
+{{- else if $u.OverlapCases }}
 	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
 {{- range $u.OverlapCases }}
 		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
@@ -266,6 +349,9 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{ range .InlineUnions -}}
 {{- $iu := . -}}
 {{- if $iu.AllRefs -}}
+{{- range $iu.DefinedTypes }}
+type {{ .TypeName }} {{ .UnderlyingType }}
+{{ end -}}
 type {{ $iu.Name }} struct {
 	Value {{ $iu.VariantIface }}
 	Raw   json.RawMessage
@@ -286,6 +372,27 @@ func (u {{ $iu.Name }}) MarshalJSON() ([]byte, error) {
 }
 
 func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
+{{- if $iu.DefinedTypes }}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	u.Raw = append(u.Raw[:0], trimmed...)
+{{- range $iu.DefinedTypes }}
+{{- if .PrefixCond }}
+	if {{ .PrefixCond }} {
+		var v {{ .TypeName }}
+		if err := json.Unmarshal(trimmed, &v); err == nil {
+			u.Value = v
+			return nil
+		}
+	}
+{{- end }}
+{{- end }}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("cannot unmarshal %s into {{ $iu.Name }}", string(trimmed))
+	}
+{{- end }}
 {{- if $iu.DiscriminatorProp }}
 	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $iu.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
 		switch tag {
@@ -297,7 +404,7 @@ func (u *{{ $iu.Name }}) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 	})
-{{- else }}
+{{- else if $iu.OverlapCases }}
 	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
 {{- range $iu.OverlapCases }}
 		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
