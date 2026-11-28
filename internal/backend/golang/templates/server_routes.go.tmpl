@@ -19,8 +19,12 @@
 		if resp.{{ .GoName }} != "" {
 			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
 		}
-{{- else if eq .ScalarType "time.Time" }}
+{{- else if or (eq .ScalarType "time.Time") .IsDate }}
 		if !resp.{{ .GoName }}.IsZero() {
+			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
+		}
+{{- else if .IsBytes }}
+		if len(resp.{{ .GoName }}) > 0 {
 			wHdr.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "resp.%s" .GoName) }})
 		}
 {{- else }}
@@ -97,6 +101,13 @@ func NewServer({{ if .EnableServer }}impl ...API{{ end }}) *Server {
 		}
 {{ template "server_response_headers" . }}
 		return resp.Body, resp.ContentType, nil
+{{- else if .ResponseText }}
+		resp, err := (*hp)(r.Context(), req)
+		if err != nil {
+			return nil, err
+		}
+{{ template "server_response_headers" . }}
+		return _apicTextResult(resp.Result), nil
 {{- else if .ResponseEmpty }}
 {{- if .ResponseHeaders }}
 		resp, err := (*hp)(r.Context(), req)

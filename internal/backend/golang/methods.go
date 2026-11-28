@@ -77,6 +77,8 @@ type resolvedResponse struct {
 	streamCT   string
 	binary     bool
 	binaryCT   string
+	text       bool
+	textCT     string
 }
 
 func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
@@ -86,6 +88,9 @@ func (e *emitter) resolveResponse(op *openapi.Operation) resolvedResponse {
 		}
 		if mt := e.lookupMediaType(r.Content, "application/json"); mt != nil {
 			return resolvedResponse{status: code, schema: mt.Schema, headers: r.Headers}
+		}
+		if mt := e.lookupMediaType(r.Content, "text/plain"); mt != nil {
+			return resolvedResponse{status: code, headers: r.Headers, text: true, textCT: "text/plain; charset=utf-8"}
 		}
 		if mt := e.lookupMediaType(r.Content, "text/event-stream"); mt != nil {
 			s := mt.ItemSchema
@@ -242,15 +247,22 @@ func (e *emitter) seedResponseFieldNames(embedded bool, empty bool, binary bool,
 	return seen
 }
 
-func (e *emitter) trackParamScalar(scalar string) {
-	switch scalar {
-	case "int64":
+func (e *emitter) trackParam(pv paramView) {
+	switch {
+	case pv.IsBytes:
+		e.hasBytesParam = true
+		e.usesBytes = true
+	case pv.IsDate:
+		e.hasDateParam = true
+		e.usesDate = true
+		e.usesTime = true
+	case pv.ScalarType == "int64":
 		e.hasIntParam = true
-	case "float64":
+	case pv.ScalarType == "float64":
 		e.hasFloatParam = true
-	case "bool":
+	case pv.ScalarType == "bool":
 		e.hasBoolParam = true
-	case "time.Time":
+	case pv.ScalarType == "time.Time":
 		e.hasTimeParam = true
 		e.usesTime = true
 	}
@@ -279,8 +291,22 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 
 			seenFields := make(map[string]int)
 			var reqFields []fieldView
+			var reqDefaults []defaultGetterView
 			var pathParams, queryParams, headerParams, cookieParams []paramView
 			var queryString *queryStringView
+
+			addParamDefault := func(pv paramView) {
+				if pv.DefaultExpr == "" || pv.Required || pv.IsSlice {
+					return
+				}
+				reqDefaults = append(reqDefaults, defaultGetterView{
+					MethodName:  pv.GoName + "OrDefault",
+					FieldName:   pv.GoName,
+					ReturnType:  pv.ElemType,
+					DefaultExpr: pv.DefaultExpr,
+					IsBytes:     pv.IsBytes,
+				})
+			}
 
 			for _, p := range mergeParameters(item.Parameters, op.Parameters) {
 				if p.In == "querystring" {
@@ -291,7 +317,8 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 					}
 					for _, ep := range expParams {
 						queryParams = append(queryParams, ep)
-						e.trackParamScalar(ep.ScalarType)
+						e.trackParam(ep)
+						addParamDefault(ep)
 					}
 					reqFields = append(reqFields, expFields...)
 					continue
@@ -304,7 +331,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				switch p.In {
 				case "path":
 					pathParams = append(pathParams, pv)
-					if pv.ScalarType == "string" || pv.ScalarType == "time.Time" {
+					if pv.ScalarType == "string" || pv.ScalarType == "time.Time" || pv.IsBytes || pv.IsDate {
 						e.needsNetURL = true
 					}
 				case "query":
@@ -315,15 +342,34 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				case "cookie":
 					cookieParams = append(cookieParams, pv)
 				}
-				e.trackParamScalar(pv.ScalarType)
+				e.trackParam(pv)
+				addParamDefault(pv)
 			}
 
 			hasBody := false
 			formBody := false
-			if bodySchema, isForm := e.requestBodyInfo(op); bodySchema != nil {
+			textBody := false
+			textBodyField := ""
+			bodySchema, bodyKind := e.requestBodyInfo(op)
+			switch bodyKind {
+			case "json", "form":
+				if bodySchema != nil {
+					hasBody = true
+					formBody = bodyKind == "form"
+					bFields, bDefaults := e.buildBodyFieldsWithDefaults(reqName, bodySchema, seenFields)
+					reqFields = append(reqFields, bFields...)
+					reqDefaults = append(reqDefaults, bDefaults...)
+				}
+			case "text":
 				hasBody = true
-				formBody = isForm
-				reqFields = append(reqFields, e.buildBodyFields(reqName, bodySchema, seenFields)...)
+				textBody = true
+				e.hasTextBody = true
+				textBodyField = uniqueFieldName("Body", seenFields)
+				reqFields = append(reqFields, fieldView{
+					Name:    textBodyField,
+					Type:    "string",
+					JSONTag: "-",
+				})
 			}
 
 			res := e.resolveResponse(op)
@@ -333,6 +379,9 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 			switch {
 			case res.binary:
 				e.hasBinaryResp = true
+			case res.text:
+				e.hasTextResp = true
+				respGoType = "string"
 			case res.streamMode != "":
 				switch res.streamMode {
 				case "sse":
@@ -375,6 +424,8 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				SuccessStatus:          res.status,
 				HasBody:                hasBody,
 				FormBody:               formBody,
+				TextBody:               textBody,
+				TextBodyField:          textBodyField,
 				PathParams:             pathParams,
 				QueryParams:            queryParams,
 				HeaderParams:           headerParams,
@@ -382,12 +433,15 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				QueryString:            queryString,
 				RequestType:            reqName,
 				RequestFields:          reqFields,
+				RequestDefaults:        reqDefaults,
 				ResponseType:           respName,
 				ResponseGoType:         respGoType,
 				ResponseEmbedded:       embedded,
 				ResponseEmpty:          respEmpty,
 				ResponseBinary:         res.binary,
 				BinaryContentType:      res.binaryCT,
+				ResponseText:           res.text,
+				TextContentType:        res.textCT,
 				ResponseHeaders:        respHeaders,
 				ExactErrors:            exactErrs,
 				RangeErrors:            rangeErrs,

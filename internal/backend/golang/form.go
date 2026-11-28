@@ -159,6 +159,15 @@ func (e *emitter) buildQueryStringBinding(
 }
 
 func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, wireName, goType, indent string) {
+	if goType == "[]byte" {
+		e.hasFormBytes = true
+		e.usesBytes = true
+		writeLine(b, fmt.Sprintf("%sif len(%s) > 0 {", indent, fieldExpr))
+		writeLine(b, fmt.Sprintf("%s\t%s.Set(%q, base64.StdEncoding.EncodeToString(%s))", indent, valuesVar, wireName, fieldExpr))
+		writeLine(b, indent+"}")
+		return
+	}
+
 	if goType == "map[string]string" {
 		writeLine(b, fmt.Sprintf("%sfor k, val := range %s {", indent, fieldExpr))
 		writeLine(b, fmt.Sprintf("%s\t%s.Set(%q+k+\"]\", val)", indent, valuesVar, wireName+"["))
@@ -217,6 +226,19 @@ func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, 
 }
 
 func (e *emitter) emitFormDecodeField(b *strings.Builder, valuesVar, fieldExpr, wireName, goType, indent string) {
+	if goType == "[]byte" {
+		e.hasFormBytes = true
+		e.usesBytes = true
+		writeLine(b, fmt.Sprintf("%sif %s.Has(%q) {", indent, valuesVar, wireName))
+		writeLine(b, fmt.Sprintf("%s\trawV, err := _apic.parseBase64(%s.Get(%q))", indent, valuesVar, wireName))
+		writeLine(b, indent+"\tif err != nil {")
+		writeLine(b, fmt.Sprintf("%s\t\treturn fmt.Errorf(%q, err)", indent, "invalid form field "+wireName+": %w"))
+		writeLine(b, indent+"\t}")
+		writeLine(b, fmt.Sprintf("%s\t%s = rawV", indent, fieldExpr))
+		writeLine(b, indent+"}")
+		return
+	}
+
 	if goType == "map[string]string" {
 		e.hasServerStrings = true
 		writeLine(b, fmt.Sprintf("%sfor k, vals := range %s {", indent, valuesVar))
@@ -323,6 +345,16 @@ func (e *emitter) formFormatScalar(expr, goType string) (string, bool) {
 		e.hasFormTime = true
 		e.usesTime = true
 		return fmt.Sprintf("%s.Format(time.RFC3339Nano)", strings.TrimPrefix(expr, "*")), true
+	case "[]byte":
+		e.hasFormBytes = true
+		e.usesBytes = true
+		return fmt.Sprintf("base64.StdEncoding.EncodeToString(%s)", strings.TrimPrefix(expr, "*")), true
+	}
+	if e.isDateType(goType) {
+		e.hasFormDate = true
+		e.usesDate = true
+		e.usesTime = true
+		return fmt.Sprintf("%s.Format(time.DateOnly)", strings.TrimPrefix(expr, "*")), true
 	}
 	if scalar, ok := e.enumScalarType(goType); ok {
 		if scalar == "int64" {
@@ -351,6 +383,16 @@ func (e *emitter) formParseScalar(goType string) (helper, scalar string, ok bool
 		e.hasFormTime = true
 		e.usesTime = true
 		return "_apic.parseTime", "time.Time", true
+	case "[]byte":
+		e.hasFormBytes = true
+		e.usesBytes = true
+		return "_apic.parseBase64", "[]byte", true
+	}
+	if e.isDateType(goType) {
+		e.hasFormDate = true
+		e.usesDate = true
+		e.usesTime = true
+		return "_apic.parseDate", goType, true
 	}
 	if sc, isEnum := e.enumScalarType(goType); isEnum {
 		if sc == "int64" {

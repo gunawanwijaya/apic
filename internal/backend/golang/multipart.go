@@ -176,7 +176,7 @@ func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) 
 	anyUploadMethod := false
 	for i := range methods {
 		m := &methods[i]
-		if !m.HasBody {
+		if !m.HasBody || m.FormBody || m.TextBody {
 			continue
 		}
 		for _, f := range m.RequestFields {
@@ -271,28 +271,7 @@ func (e *emitter) buildMethodMultipartBodies(
 			} else {
 				fmt.Fprintf(&writeBuf, "if err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
 			}
-			switch f.Type {
-			case "int64":
-				e.hasMultipartInt = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseInt64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
-			case "*int64":
-				e.hasMultipartInt = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseInt64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
-			case "float64":
-				e.hasMultipartFloat = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseFloat64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
-			case "*float64":
-				e.hasMultipartFloat = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseFloat64(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
-			case "bool":
-				e.hasMultipartBool = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseBool(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = v\n}\n", wireName, wireName, f.Name)
-			case "*bool":
-				e.hasMultipartBool = true
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := _apic.parseBool(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s = &v\n}\n", wireName, wireName, f.Name)
-			default:
-				fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n}\n", wireName, f.Name, wireName)
-			}
+			e.emitMultipartScalarDecode(&decBuf, wireName, f.Name, f.Type)
 		}
 	}
 
@@ -300,6 +279,44 @@ func (e *emitter) buildMethodMultipartBodies(
 	writeBuf.WriteString("for _, p := range _parts {\nif err := _apic.writeFormFile(mw, p.fieldName, InputFile{Filename: p.filename, Reader: p.reader}); err != nil {\nreturn err\n}\n}\nreturn nil")
 	decBuf.WriteString("return mp.err")
 	return hasBuf.String(), writeBuf.String(), decBuf.String()
+}
+
+func (e *emitter) emitMultipartScalarDecode(decBuf *strings.Builder, wireName, fieldName, fieldType string) {
+	inner, isPtr := strings.CutPrefix(fieldType, "*")
+	var helper string
+	switch {
+	case inner == "int64":
+		e.hasMultipartInt = true
+		helper = "_apic.parseInt64"
+	case inner == "float64":
+		e.hasMultipartFloat = true
+		helper = "_apic.parseFloat64"
+	case inner == "bool":
+		e.hasMultipartBool = true
+		helper = "_apic.parseBool"
+	case inner == "time.Time":
+		e.hasMultipartTime = true
+		e.usesTime = true
+		helper = "_apic.parseTime"
+	case e.isDateType(inner):
+		e.hasMultipartDate = true
+		e.usesDate = true
+		e.usesTime = true
+		helper = "_apic.parseDate"
+	case fieldType == "[]byte":
+		e.hasMultipartBytes = true
+		e.usesBytes = true
+		helper = "_apic.parseBase64"
+	}
+	if helper != "" {
+		assign := fmt.Sprintf("r.%s = v", fieldName)
+		if isPtr {
+			assign = fmt.Sprintf("r.%s = &v", fieldName)
+		}
+		fmt.Fprintf(decBuf, "if raw, ok := mp.val(%q); ok {\nv, err := %s(raw)\nif err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n%s\n}\n", wireName, helper, wireName, assign)
+		return
+	}
+	fmt.Fprintf(decBuf, "if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n}\n", wireName, fieldName, wireName)
 }
 
 func genHasUploadCheck(expr, goType string, depth int) string {

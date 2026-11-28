@@ -88,6 +88,12 @@
 {{- if eq .ScalarType "string" }}
 			v := {{ .WrapParsed (printf "q.Get(%q)" .WireName) }}
 			req.{{ .GoName }} = &v
+{{- else if .IsBytes }}
+			rawV, err := {{ .ParseHelper }}(q.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid query parameter %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = rawV
 {{- else }}
 			rawV, err := {{ .ParseHelper }}(q.Get({{ printf "%q" .WireName }}))
 			if err != nil {
@@ -161,6 +167,12 @@
 {{- if eq .ScalarType "string" }}
 			v := {{ .WrapParsed (printf "r.Header.Get(%q)" .WireName) }}
 			req.{{ .GoName }} = &v
+{{- else if .IsBytes }}
+			rawV, err := {{ .ParseHelper }}(r.Header.Get({{ printf "%q" .WireName }}))
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = rawV
 {{- else }}
 			rawV, err := {{ .ParseHelper }}(r.Header.Get({{ printf "%q" .WireName }}))
 			if err != nil {
@@ -230,6 +242,12 @@
 {{- if eq .ScalarType "string" }}
 			v := {{ .WrapParsed "ck.Value" }}
 			req.{{ .GoName }} = &v
+{{- else if .IsBytes }}
+			rawV, err := {{ .ParseHelper }}(ck.Value)
+			if err != nil {
+				return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: {{ printf "%q" (printf "invalid cookie %s: " .WireName) }} + err.Error()}
+			}
+			req.{{ .GoName }} = rawV
 {{- else }}
 			rawV, err := {{ .ParseHelper }}(ck.Value)
 			if err != nil {
@@ -242,7 +260,11 @@
 {{- end }}
 {{- end }}
 {{- if .HasBody }}
-{{- if .FormBody }}
+{{- if .TextBody }}
+		if err := _apic.decodeTextRequest(r, &req); err != nil {
+			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
+		}
+{{- else if .FormBody }}
 		if err := _apic.decodeFormRequest(r, &req); err != nil {
 			return {{ $errRet }}&APIError{ErrorCode: http.StatusBadRequest, Description: err.Error()}
 		}

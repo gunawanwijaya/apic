@@ -231,6 +231,7 @@ type Schema struct {
 	Nullable             bool               `json:"-"`
 	Format               string             `json:"format,omitempty"`
 	Description          string             `json:"description,omitempty"`
+	Default              any                `json:"default,omitempty"`
 	Enum                 []any              `json:"enum,omitempty"`
 	Const                any                `json:"const,omitempty"`
 	Examples             []any              `json:"examples,omitempty"`

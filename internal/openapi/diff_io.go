@@ -32,9 +32,14 @@ func primaryBodyInfo(doc *Document, rb *RequestBody) (string, *Schema) {
 	if rb == nil {
 		return "", nil
 	}
-	for _, ct := range []string{"application/json", "multipart/form-data", "application/x-www-form-urlencoded"} {
-		if mt := findMedia(doc, rb.Content, ct); mt != nil && mt.Schema != nil {
-			return ct, mt.Schema
+	for _, ct := range []string{"application/json", "multipart/form-data", "application/x-www-form-urlencoded", "text/plain"} {
+		if mt := findMedia(doc, rb.Content, ct); mt != nil {
+			if mt.Schema != nil {
+				return ct, mt.Schema
+			}
+			if ct == "text/plain" {
+				return ct, &Schema{Type: "string"}
+			}
 		}
 	}
 	return "", nil
@@ -105,6 +110,7 @@ func primaryResponseInfo(doc *Document, resps map[string]*Response) (code string
 		}
 		for _, media := range []string{
 			"application/json",
+			"text/plain",
 			"text/event-stream",
 			"application/x-ndjson",
 			"application/ndjson",
@@ -115,6 +121,9 @@ func primaryResponseInfo(doc *Document, resps map[string]*Response) (code string
 				s := mt.ItemSchema
 				if s == nil {
 					s = mt.Schema
+				}
+				if s == nil && media == "text/plain" {
+					return c, media, "string", r.Headers
 				}
 				return c, media, schemaSignature(s), r.Headers
 			}

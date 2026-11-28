@@ -59,11 +59,20 @@ type schemaView struct {
 	Union  *unionView
 }
 
+type defaultGetterView struct {
+	MethodName  string
+	FieldName   string
+	ReturnType  string
+	DefaultExpr string
+	IsBytes     bool
+}
+
 type structView struct {
 	Name          string
 	Doc           string
 	Embeds        []string
 	Fields        []fieldView
+	Defaults      []defaultGetterView
 	HasFile       bool
 	HasUploadBody string
 	HoistBody     string
@@ -150,12 +159,15 @@ type paramView struct {
 	GoType       string
 	Required     bool
 	IsSlice      bool
+	IsBytes      bool
+	IsDate       bool
 	ExplodeFalse bool
 	Delimiter    string
+	DefaultExpr  string
 }
 
 func (p paramView) scalarExpr(expr string) string {
-	if p.ElemType != "" && p.ElemType != p.ScalarType {
+	if p.ElemType != "" && p.ElemType != p.ScalarType && !p.IsDate && !p.IsBytes {
 		return fmt.Sprintf("%s(%s)", p.ScalarType, expr)
 	}
 	return expr
@@ -163,14 +175,18 @@ func (p paramView) scalarExpr(expr string) string {
 
 func (p paramView) FormatValue(expr string) string {
 	se := p.scalarExpr(expr)
-	switch p.ScalarType {
-	case "int64":
+	switch {
+	case p.IsBytes:
+		return fmt.Sprintf("base64.StdEncoding.EncodeToString(%s)", strings.TrimPrefix(se, "*"))
+	case p.IsDate:
+		return fmt.Sprintf("%s.Format(time.DateOnly)", strings.TrimPrefix(se, "*"))
+	case p.ScalarType == "int64":
 		return fmt.Sprintf("strconv.FormatInt(%s, 10)", se)
-	case "float64":
+	case p.ScalarType == "float64":
 		return fmt.Sprintf("strconv.FormatFloat(%s, 'f', -1, 64)", se)
-	case "bool":
+	case p.ScalarType == "bool":
 		return fmt.Sprintf("strconv.FormatBool(%s)", se)
-	case "time.Time":
+	case p.ScalarType == "time.Time":
 		return fmt.Sprintf("%s.Format(time.RFC3339Nano)", strings.TrimPrefix(se, "*"))
 	default:
 		return se
@@ -181,28 +197,32 @@ func (p paramView) FormatPathValue(expr string) string {
 	if p.ScalarType == "string" {
 		return fmt.Sprintf("url.PathEscape(%s)", p.scalarExpr(expr))
 	}
-	if p.ScalarType == "time.Time" {
+	if p.ScalarType == "time.Time" || p.IsBytes || p.IsDate {
 		return fmt.Sprintf("url.PathEscape(%s)", p.FormatValue(expr))
 	}
 	return p.FormatValue(expr)
 }
 
 func (p paramView) WrapParsed(expr string) string {
-	if p.ElemType != "" && p.ElemType != p.ScalarType {
+	if p.ElemType != "" && p.ElemType != p.ScalarType && !p.IsDate && !p.IsBytes {
 		return fmt.Sprintf("%s(%s)", p.ElemType, expr)
 	}
 	return expr
 }
 
 func (p paramView) ParseHelper() string {
-	switch p.ScalarType {
-	case "int64":
+	switch {
+	case p.IsBytes:
+		return "_apic.parseBase64"
+	case p.IsDate:
+		return "_apic.parseDate"
+	case p.ScalarType == "int64":
 		return "_apic.parseInt64"
-	case "float64":
+	case p.ScalarType == "float64":
 		return "_apic.parseFloat64"
-	case "bool":
+	case p.ScalarType == "bool":
 		return "_apic.parseBool"
-	case "time.Time":
+	case p.ScalarType == "time.Time":
 		return "_apic.parseTime"
 	default:
 		return ""
@@ -236,6 +256,8 @@ type methodView struct {
 	FormBody               bool
 	EncodeFormBody         string
 	DecodeFormBody         string
+	TextBody               bool
+	TextBodyField          string
 	HasUpload              bool
 	HasUploadBody          string
 	WriteMultipartBody     string
@@ -247,12 +269,15 @@ type methodView struct {
 	QueryString            *queryStringView
 	RequestType            string
 	RequestFields          []fieldView
+	RequestDefaults        []defaultGetterView
 	ResponseType           string
 	ResponseGoType         string
 	ResponseEmbedded       bool
 	ResponseEmpty          bool
 	ResponseBinary         bool
 	BinaryContentType      string
+	ResponseText           bool
+	TextContentType        string
 	ResponseHeaders        []paramView
 	ExactErrors            []errorCaseView
 	RangeErrors            []errorCaseView

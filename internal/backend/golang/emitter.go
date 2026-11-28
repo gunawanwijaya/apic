@@ -29,15 +29,23 @@ type emitter struct {
 	reqValueRefs       map[string]map[string]bool
 	usesRawJSON        bool
 	usesTime           bool
+	usesDate           bool
+	dateTypeName       string
+	usesBytes          bool
+	usesUUID           bool
 	needsNetURL        bool
 	hasIntParam        bool
 	hasFloatParam      bool
 	hasBoolParam       bool
 	hasTimeParam       bool
+	hasDateParam       bool
+	hasBytesParam      bool
 	hasRespInt         bool
 	hasRespFloat       bool
 	hasRespBool        bool
 	hasRespTime        bool
+	hasRespDate        bool
+	hasRespBytes       bool
 	hasRespHeaders     bool
 	hasTypedErrors     bool
 	usesBuiltinProblem bool
@@ -47,11 +55,18 @@ type emitter struct {
 	hasFormFloat       bool
 	hasFormBool        bool
 	hasFormTime        bool
+	hasFormDate        bool
+	hasFormBytes       bool
 	hasFormJSON        bool
+	hasTextBody        bool
+	hasTextResp        bool
 	hasServerStrings   bool
 	hasMultipartInt    bool
 	hasMultipartFloat  bool
 	hasMultipartBool   bool
+	hasMultipartTime   bool
+	hasMultipartDate   bool
+	hasMultipartBytes  bool
 	hasSSE             bool
 	hasNDJSON          bool
 	hasJSONSeq         bool
@@ -146,146 +161,6 @@ func (e *emitter) isNamedEnumSchema(s *openapi.Schema) bool {
 	return s != nil && len(s.Enum) > 0 && len(s.Properties) == 0 && len(s.AllOf) == 0 && len(unionBranches(s)) == 0
 }
 
-func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int) (paramView, fieldView, bool) {
-	if p.In != "path" && p.In != "query" && p.In != "header" && p.In != "cookie" {
-		return paramView{}, fieldView{}, false
-	}
-	raw := p.Schema
-	if raw != nil {
-		if clean, _ := splitNullBranches(raw); len(clean) == 1 {
-			raw = clean[0]
-		}
-	}
-	isSlice := false
-	if raw != nil {
-		resolved := raw
-		if resolved.Ref != "" && e.doc.Components != nil {
-			if target := e.doc.Components.Schemas[refName(resolved.Ref)]; target != nil {
-				resolved = target
-			}
-		}
-		if resolved.Type == "array" {
-			isSlice = true
-			raw = resolved.Items
-		}
-	}
-
-	elem := raw
-	customElem := ""
-	if elem != nil && elem.Ref != "" && e.doc.Components != nil {
-		tName := refName(elem.Ref)
-		if target := e.doc.Components.Schemas[tName]; target != nil {
-			if e.isNamedEnumSchema(target) {
-				customElem = tName
-			}
-			elem = target
-		}
-	}
-
-	scalar := "string"
-	if elem != nil {
-		switch elem.Type {
-		case "integer":
-			scalar = "int64"
-		case "number":
-			scalar = "float64"
-		case "boolean":
-			scalar = "bool"
-		case "string":
-			if elem.Format == "date-time" {
-				scalar = "time.Time"
-				e.usesTime = true
-			}
-		}
-	}
-	elemType := scalar
-	if customElem != "" && (scalar == "string" || scalar == "int64") {
-		elemType = customElem
-	}
-
-	explodeFalse := false
-	delimiter := ","
-	if isSlice {
-		switch p.Style {
-		case "spaceDelimited":
-			delimiter = " "
-			if p.Explode == nil || !*p.Explode {
-				explodeFalse = true
-			}
-		case "pipeDelimited":
-			delimiter = "|"
-			if p.Explode == nil || !*p.Explode {
-				explodeFalse = true
-			}
-		default:
-			if p.Explode != nil && !*p.Explode {
-				explodeFalse = true
-			}
-		}
-		if explodeFalse {
-			e.hasServerStrings = true
-		}
-	}
-
-	req := (p.Required || p.In == "path") && !isNullableSchema(p.Schema)
-	goType := elemType
-	switch {
-	case isSlice:
-		goType = "[]" + elemType
-	case !req:
-		goType = "*" + elemType
-	}
-
-	goName := uniqueFieldName(toExportedIdent(p.Name), seenFields)
-	pv := paramView{
-		WireName:     p.Name,
-		GoName:       goName,
-		ScalarType:   scalar,
-		ElemType:     elemType,
-		GoType:       goType,
-		Required:     req,
-		IsSlice:      isSlice,
-		ExplodeFalse: explodeFalse,
-		Delimiter:    delimiter,
-	}
-	fv := fieldView{
-		Name:    goName,
-		Type:    goType,
-		JSONTag: "-",
-	}
-	return pv, fv, true
-}
-
-func (e *emitter) buildResponseHeaderView(name string, h *openapi.Header, seenFields map[string]int) (paramView, bool) {
-	if h == nil {
-		return paramView{}, false
-	}
-	pv, _, ok := e.buildParamView(openapi.Parameter{
-		Name:     name,
-		In:       "header",
-		Required: h.Required,
-		Style:    h.Style,
-		Explode:  h.Explode,
-		Schema:   h.Schema,
-	}, seenFields)
-	if !ok {
-		return paramView{}, false
-	}
-	e.hasRespHeaders = true
-	switch pv.ScalarType {
-	case "int64":
-		e.hasRespInt = true
-	case "float64":
-		e.hasRespFloat = true
-	case "bool":
-		e.hasRespBool = true
-	case "time.Time":
-		e.hasRespTime = true
-		e.usesTime = true
-	}
-	return pv, true
-}
-
 func baseMediaType(ct string) string {
 	b, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ct)), ";")
 	return strings.TrimSpace(b)
@@ -318,9 +193,9 @@ func (e *emitter) lookupMediaType(content map[string]*openapi.MediaType, target 
 	return nil
 }
 
-func (e *emitter) requestBodyInfo(op *openapi.Operation) (schema *openapi.Schema, isForm bool) {
+func (e *emitter) requestBodyInfo(op *openapi.Operation) (schema *openapi.Schema, kind string) {
 	if op.RequestBody == nil {
-		return nil, false
+		return nil, ""
 	}
 	resolve := func(s *openapi.Schema) *openapi.Schema {
 		if s != nil && s.Ref != "" && e.doc.Components != nil {
@@ -332,18 +207,16 @@ func (e *emitter) requestBodyInfo(op *openapi.Operation) (schema *openapi.Schema
 	}
 	for _, ct := range []string{"application/json", "multipart/form-data"} {
 		if mt := e.lookupMediaType(op.RequestBody.Content, ct); mt != nil && mt.Schema != nil {
-			return resolve(mt.Schema), false
+			return resolve(mt.Schema), "json"
 		}
 	}
 	if mt := e.lookupMediaType(op.RequestBody.Content, "application/x-www-form-urlencoded"); mt != nil && mt.Schema != nil {
-		return resolve(mt.Schema), true
+		return resolve(mt.Schema), "form"
 	}
-	return nil, false
-}
-
-func (e *emitter) requestBodySchema(op *openapi.Operation) *openapi.Schema {
-	s, _ := e.requestBodyInfo(op)
-	return s
+	if mt := e.lookupMediaType(op.RequestBody.Content, "text/plain"); mt != nil {
+		return resolve(mt.Schema), "text"
+	}
+	return nil, ""
 }
 
 func isBinaryMediaType(ct string, mt *openapi.MediaType) bool {
@@ -405,8 +278,15 @@ func (e *emitter) branchSignature(s *openapi.Schema) string {
 	if s.Type == "array" {
 		return "arr:" + e.branchSignature(s.Items)
 	}
-	if s.Type == "string" && s.Format == "date-time" {
-		return "prim:time.Time"
+	if s.Type == "string" {
+		switch s.Format {
+		case "date-time":
+			return "prim:time.Time"
+		case "date":
+			return "prim:Date"
+		case "byte":
+			return "prim:[]byte"
+		}
 	}
 	return "prim:" + s.Type
 }

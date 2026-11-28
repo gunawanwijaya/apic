@@ -85,6 +85,7 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 
 	seenGoNames := make(map[string]int)
 	var fields []fieldView
+	var defaults []defaultGetterView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
 		inReq := reqSet[propName]
@@ -93,17 +94,23 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 		if !inReq {
 			tag += ",omitzero"
 		}
+		fName := uniqueFieldName(toExportedIdent(propName), seenGoNames)
+		fType := e.fieldGoType(name, propName, prop, nonNullReq, trackCycles)
 		fields = append(fields, fieldView{
-			Name:    uniqueFieldName(toExportedIdent(propName), seenGoNames),
-			Type:    e.fieldGoType(name, propName, prop, nonNullReq, trackCycles),
+			Name:    fName,
+			Type:    fType,
 			JSONTag: tag,
 		})
+		if dg, ok := e.defaultGetterForField(fName, fType, prop); ok {
+			defaults = append(defaults, dg)
+		}
 	}
 	return structView{
-		Name:   name,
-		Doc:    cleanDoc(s.Description),
-		Embeds: embeds,
-		Fields: fields,
+		Name:     name,
+		Doc:      cleanDoc(s.Description),
+		Embeds:   embeds,
+		Fields:   fields,
+		Defaults: defaults,
 	}
 }
 
@@ -211,6 +218,11 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 }
 
 func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields map[string]int) []fieldView {
+	fields, _ := e.buildBodyFieldsWithDefaults(reqName, s, seenFields)
+	return fields
+}
+
+func (e *emitter) buildBodyFieldsWithDefaults(reqName string, s *openapi.Schema, seenFields map[string]int) ([]fieldView, []defaultGetterView) {
 	mergedProps := make(map[string]*openapi.Schema)
 	var mergedOrder []string
 	reqSet := make(map[string]bool)
@@ -240,6 +252,7 @@ func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields 
 	collect(s)
 
 	var fields []fieldView
+	var defaults []defaultGetterView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
 		inReq := reqSet[propName]
@@ -248,13 +261,18 @@ func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields 
 		if !inReq {
 			tag += ",omitzero"
 		}
+		fName := uniqueFieldName(toExportedIdent(propName), seenFields)
+		fType := e.fieldGoType(reqName, propName, prop, nonNullReq, false)
 		fields = append(fields, fieldView{
-			Name:    uniqueFieldName(toExportedIdent(propName), seenFields),
-			Type:    e.fieldGoType(reqName, propName, prop, nonNullReq, false),
+			Name:    fName,
+			Type:    fType,
 			JSONTag: tag,
 		})
+		if dg, ok := e.defaultGetterForField(fName, fType, prop); ok {
+			defaults = append(defaults, dg)
+		}
 	}
-	return fields
+	return fields, defaults
 }
 
 func (e *emitter) buildRequiredStructGraph() {

@@ -31,19 +31,27 @@ type templateData struct {
 	SecuritySchemes    []securitySchemeView
 	HasServerAuth      bool
 	Envelope           *envelopeView
+	UsesDate           bool
+	DateTypeName       string
 	HasServerInt       bool
 	HasServerFloat     bool
 	HasServerBool      bool
 	HasServerTime      bool
+	HasServerDate      bool
+	HasServerBytes     bool
 	HasClientInt       bool
 	HasClientFloat     bool
 	HasClientBool      bool
 	HasClientTime      bool
+	HasClientDate      bool
+	HasClientBytes     bool
 	HasRespHeaders     bool
 	HasTypedErrors     bool
 	UsesBuiltinProblem bool
 	ProblemTypeName    string
 	HasFormBody        bool
+	HasTextBody        bool
+	HasTextResp        bool
 	HasFileType        bool
 	HasUpload          bool
 	HasRefUnion        bool
@@ -140,15 +148,21 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	hasServerInt := e.hasIntParam || e.hasMultipartInt || e.hasFormInt
 	hasServerFloat := e.hasFloatParam || e.hasMultipartFloat || e.hasFormFloat
 	hasServerBool := e.hasBoolParam || e.hasMultipartBool || e.hasFormBool
-	hasServerTime := e.hasTimeParam || e.hasFormTime
+	hasServerTime := e.hasTimeParam || e.hasMultipartTime || e.hasFormTime
+	hasServerDate := e.hasDateParam || e.hasMultipartDate || e.hasFormDate
+	hasServerBytes := e.hasBytesParam || e.hasMultipartBytes || e.hasFormBytes
 
 	hasClientInt := e.hasRespInt
 	hasClientFloat := e.hasRespFloat
 	hasClientBool := e.hasRespBool
 	hasClientTime := e.hasRespTime
+	hasClientDate := e.hasRespDate
+	hasClientBytes := e.hasRespBytes
 
 	needsClientStrconv := e.hasIntParam || e.hasFloatParam || e.hasBoolParam || e.hasFormInt || e.hasFormFloat || e.hasFormBool || e.hasRespInt || e.hasRespFloat || e.hasRespBool
 	needsServerStrconv := hasServerInt || hasServerFloat || hasServerBool || e.hasRespInt || e.hasRespFloat || e.hasRespBool
+	needsClientBase64 := e.hasBytesParam || e.hasFormBytes || e.hasRespBytes
+	needsServerBase64 := hasServerBytes || e.hasRespBytes
 	needsServerStrings := srvSpec.HasPathToken || (hasServerAuth && e.hasBearerAuth) || e.hasServerStrings || hasUpload
 
 	data := templateData{
@@ -159,28 +173,36 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
-			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, e.usesTime,
+			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, e.usesTime, e.usesDate,
 			e.hasTypedErrors, e.usesBuiltinProblem,
 			needsServerStrings, hasWebhookSecret, e.usesRawJSON, e.needsNetURL,
-			needsClientStrconv, needsServerStrconv,
+			needsClientStrconv, needsServerStrconv, needsClientBase64, needsServerBase64,
 		),
 		ServerSpec:         srvSpec,
 		SecuritySchemes:    securitySchemes,
 		HasServerAuth:      hasServerAuth,
 		Envelope:           env,
-		HasServerInt:       hasServerInt || (enableClient && hasClientInt),
-		HasServerFloat:     hasServerFloat || (enableClient && hasClientFloat),
-		HasServerBool:      hasServerBool || (enableClient && hasClientBool),
-		HasServerTime:      hasServerTime || (enableClient && hasClientTime),
+		UsesDate:           e.usesDate,
+		DateTypeName:       e.dateTypeName,
+		HasServerInt:       hasServerInt,
+		HasServerFloat:     hasServerFloat,
+		HasServerBool:      hasServerBool,
+		HasServerTime:      hasServerTime,
+		HasServerDate:      hasServerDate,
+		HasServerBytes:     hasServerBytes,
 		HasClientInt:       hasClientInt,
 		HasClientFloat:     hasClientFloat,
 		HasClientBool:      hasClientBool,
 		HasClientTime:      hasClientTime,
+		HasClientDate:      hasClientDate,
+		HasClientBytes:     hasClientBytes,
 		HasRespHeaders:     e.hasRespHeaders,
 		HasTypedErrors:     e.hasTypedErrors,
 		UsesBuiltinProblem: e.usesBuiltinProblem,
 		ProblemTypeName:    e.problemTypeName,
 		HasFormBody:        e.hasFormBody,
+		HasTextBody:        e.hasTextBody,
+		HasTextResp:        e.hasTextResp,
 		HasFileType:        hasFileType,
 		HasUpload:          hasUpload,
 		HasRefUnion:        hasRefUnion,
@@ -243,10 +265,10 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
-	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, usesTime bool,
+	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, usesTime, usesDate bool,
 	hasTypedErrors, usesBuiltinProblem bool,
 	needsServerStrings, hasWebhookSecret, usesRawJSON, needsNetURL bool,
-	needsClientStrconv, needsServerStrconv bool,
+	needsClientStrconv, needsServerStrconv, needsClientBase64, needsServerBase64 bool,
 ) []string {
 	imps := map[string]bool{
 		"fmt": true,
@@ -257,7 +279,12 @@ func computeImports(
 	if usesTime {
 		imps["time"] = true
 	}
-	if hasEnvelope || usesRawJSON || hasFormJSON {
+	if usesDate {
+		imps["bytes"] = true
+		imps["encoding/json"] = true
+		imps["time"] = true
+	}
+	if hasEnvelope || usesRawJSON || (hasFormJSON && (enableClient || enableServer)) {
 		imps["encoding/json"] = true
 	}
 	if hasTypedErrors {
@@ -299,6 +326,9 @@ func computeImports(
 		if needsClientStrconv {
 			imps["strconv"] = true
 		}
+		if needsClientBase64 {
+			imps["encoding/base64"] = true
+		}
 		if hasUpload {
 			imps["mime/multipart"] = true
 		}
@@ -318,6 +348,9 @@ func computeImports(
 		}
 		if needsServerStrconv {
 			imps["strconv"] = true
+		}
+		if needsServerBase64 {
+			imps["encoding/base64"] = true
 		}
 		if hasUpload {
 			imps["mime/multipart"] = true

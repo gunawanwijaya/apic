@@ -77,5 +77,19 @@ func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeFor
 	return dst._decodeForm(vals)
 }
 {{- end }}
+
+{{- if .HasTextBody }}
+func (_apicRuntime) decodeTextRequest(r *http.Request, dst interface{ _decodeText(string) }) error {
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	if err != nil {
+		return err
+	}
+	dst._decodeText(string(raw))
+	return nil
+}
+{{- end }}
 {{- end }}
 {{- end }}

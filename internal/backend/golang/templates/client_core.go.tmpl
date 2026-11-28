@@ -183,4 +183,26 @@ func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hd
 	}
 	return {{ if .HasRespHeaders }}resp.Header, {{ end }}nil
 }
+
+{{- if .HasTextResp }}
+func (_apicRuntime) callText(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
+	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
+	if err != nil {
+		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
+	}
+	hc := c.Client
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(httpReq)
+	if err != nil {
+		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
+	}
+	raw, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
+	if err != nil {
+		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
+	}
+	return string(raw){{ if .HasRespHeaders }}, resp.Header{{ end }}, nil
+}
+{{- end }}
 {{- end }}

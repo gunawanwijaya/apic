@@ -1,6 +1,19 @@
 {{ define "server_writers" -}}
+{{- if and .EnableServer .HasTextResp }}
+type _apicTextResult string
+{{- end }}
 {{- if .EnableServer }}
 func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any) {
+{{- if .HasTextResp }}
+	if txt, ok := res.(_apicTextResult); ok {
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, string(txt))
+		return
+	}
+{{- end }}
 {{- if .Envelope }}
 	w.Header().Set("Content-Type", "application/json")
 	raw, _ := json.Marshal(map[string]any{

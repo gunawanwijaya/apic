@@ -82,7 +82,9 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 			kind = "object"
 		}
 		rawName := goT
-		if strings.HasPrefix(rawName, "[]") {
+		if rawName == "[]byte" {
+			rawName = "bytes"
+		} else if strings.HasPrefix(rawName, "[]") {
 			rawName = strings.TrimPrefix(rawName, "[]") + "_slice"
 		}
 		fName := uniqueFieldName(toExportedIdent(rawName), seenBranchFields)
@@ -168,6 +170,9 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 	if isNullableSchema(s) {
 		return "*" + base, false
 	}
+	if e.isDateType(base) {
+		return base, false
+	}
 	switch base {
 	case "bool", "int64", "float64", "string", "time.Time":
 		return base, false
@@ -211,9 +216,17 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 		if s.XKind == "file" {
 			return "InputFile"
 		}
-		if s.Format == "date-time" {
+		switch s.Format {
+		case "date-time":
 			e.usesTime = true
 			return "time.Time"
+		case "date":
+			return e.allocDateType()
+		case "byte":
+			e.usesBytes = true
+			return "[]byte"
+		case "uuid":
+			e.usesUUID = true
 		}
 		return "string"
 	case "array":
@@ -315,6 +328,9 @@ func (e *emitter) allocDefinedVariant(unionName string, sub *openapi.Schema) def
 	if e.isFileSchemaRef(sub) {
 		kind = "file"
 		suffix = "InputFile"
+	} else if goT == "[]byte" {
+		kind = "string"
+		suffix = "Bytes"
 	} else if sub.Type == "array" {
 		elemT := e.valueGoType(unionName, sub.Items)
 		if elemT == unionName {

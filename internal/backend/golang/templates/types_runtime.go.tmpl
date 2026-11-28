@@ -3,6 +3,64 @@ type _apicRuntime struct{}
 
 var _apic _apicRuntime
 
+{{- if .UsesDate }}
+// {{ .DateTypeName }} represents an RFC 3339 full-date (YYYY-MM-DD).
+type {{ .DateTypeName }} struct {
+	time.Time
+}
+
+func (d {{ .DateTypeName }}) String() string {
+	if d.Time.IsZero() {
+		return ""
+	}
+	return d.Time.Format(time.DateOnly)
+}
+
+func (d {{ .DateTypeName }}) MarshalJSON() ([]byte, error) {
+	if d.Time.IsZero() {
+		return []byte("null"), nil
+	}
+	return json.Marshal(d.Time.Format(time.DateOnly))
+}
+
+func (d *{{ .DateTypeName }}) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return err
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		return err
+	}
+	d.Time = t
+	return nil
+}
+
+func (d {{ .DateTypeName }}) MarshalText() ([]byte, error) {
+	if d.Time.IsZero() {
+		return nil, nil
+	}
+	return []byte(d.Time.Format(time.DateOnly)), nil
+}
+
+func (d *{{ .DateTypeName }}) UnmarshalText(text []byte) error {
+	trimmed := bytes.TrimSpace(text)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	t, err := time.Parse(time.DateOnly, string(trimmed))
+	if err != nil {
+		return err
+	}
+	d.Time = t
+	return nil
+}
+{{- end }}
+
 {{- if or (and .EnableServer .HasServerInt) (and .EnableClient .HasClientInt) }}
 func (_apicRuntime) parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
 {{- end }}
@@ -14,6 +72,15 @@ func (_apicRuntime) parseBool(s string) (bool, error) { return strconv.ParseBool
 {{- end }}
 {{- if or (and .EnableServer .HasServerTime) (and .EnableClient .HasClientTime) }}
 func (_apicRuntime) parseTime(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
+{{- end }}
+{{- if or (and .EnableServer .HasServerDate) (and .EnableClient .HasClientDate) }}
+func (_apicRuntime) parseDate(s string) ({{ .DateTypeName }}, error) {
+	t, err := time.Parse(time.DateOnly, s)
+	return {{ .DateTypeName }}{Time: t}, err
+}
+{{- end }}
+{{- if or (and .EnableServer .HasServerBytes) (and .EnableClient .HasClientBytes) }}
+func (_apicRuntime) parseBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
 {{- end }}
 
 {{- if .Envelope }}
