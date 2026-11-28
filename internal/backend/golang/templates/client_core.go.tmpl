@@ -88,7 +88,25 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path stri
 	return req, nil
 }
 
-func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
+{{- if .HasTypedErrors }}
+func _apicDecodeStatusError[T any](status int, ct string, raw []byte) error {
+	var body T
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &body); err != nil {
+			return nil
+		}
+	}
+	return &StatusError[T]{
+		StatusCode:  status,
+		ContentType: ct,
+		Body:        body,
+		Raw:         append(json.RawMessage(nil), trimmed...),
+	}
+}
+{{- end }}
+
+func (_apicRuntime) decodeResponse(resp *http.Response{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ([]byte, error) {
 	defer resp.Body.Close()
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
@@ -111,6 +129,13 @@ func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 	return env.Result, nil
 {{- else }}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+{{- if .HasTypedErrors }}
+		if errFn != nil {
+			if typedErr := errFn(resp.StatusCode, resp.Header.Get("Content-Type"), rawResp); typedErr != nil {
+				return nil, typedErr
+			}
+		}
+{{- end }}
 		var apiErr APIError
 		if len(bytes.TrimSpace(rawResp)) > 0 {
 			_ = json.Unmarshal(rawResp, &apiErr)
@@ -134,7 +159,7 @@ func (_apicRuntime) decodeResponse(resp *http.Response) ([]byte, error) {
 {{- end }}
 }
 
-func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any) ({{ if .HasRespHeaders }}http.Header, {{ end }}error) {
+func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ({{ if .HasRespHeaders }}http.Header, {{ end }}error) {
 	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
@@ -147,7 +172,7 @@ func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hd
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
-	raw, err := _apic.decodeResponse(resp)
+	raw, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}

@@ -20,39 +20,43 @@ type overlapCase struct {
 }
 
 type emitter struct {
-	doc               *openapi.Document
-	opts              Options
-	inlineByKey       map[string]*inlineUnionView
-	inlineOrder       []*inlineUnionView
-	usedNames         map[string]bool
-	reqValueRefs      map[string]map[string]bool
-	usesRawJSON       bool
-	usesTime          bool
-	needsNetURL       bool
-	hasIntParam       bool
-	hasFloatParam     bool
-	hasBoolParam      bool
-	hasTimeParam      bool
-	hasRespInt        bool
-	hasRespFloat      bool
-	hasRespBool       bool
-	hasRespTime       bool
-	hasRespHeaders    bool
-	hasFormBody       bool
-	hasFormInt        bool
-	hasFormFloat      bool
-	hasFormBool       bool
-	hasFormTime       bool
-	hasFormJSON       bool
-	hasServerStrings  bool
-	hasMultipartInt   bool
-	hasMultipartFloat bool
-	hasMultipartBool  bool
-	hasSSE            bool
-	hasNDJSON         bool
-	hasJSONSeq        bool
-	hasBinaryResp     bool
-	hasBearerAuth     bool
+	doc                *openapi.Document
+	opts               Options
+	inlineByKey        map[string]*inlineUnionView
+	inlineOrder        []*inlineUnionView
+	extraStructs       []structView
+	usedNames          map[string]bool
+	reqValueRefs       map[string]map[string]bool
+	usesRawJSON        bool
+	usesTime           bool
+	needsNetURL        bool
+	hasIntParam        bool
+	hasFloatParam      bool
+	hasBoolParam       bool
+	hasTimeParam       bool
+	hasRespInt         bool
+	hasRespFloat       bool
+	hasRespBool        bool
+	hasRespTime        bool
+	hasRespHeaders     bool
+	hasTypedErrors     bool
+	usesBuiltinProblem bool
+	problemTypeName    string
+	hasFormBody        bool
+	hasFormInt         bool
+	hasFormFloat       bool
+	hasFormBool        bool
+	hasFormTime        bool
+	hasFormJSON        bool
+	hasServerStrings   bool
+	hasMultipartInt    bool
+	hasMultipartFloat  bool
+	hasMultipartBool   bool
+	hasSSE             bool
+	hasNDJSON          bool
+	hasJSONSeq         bool
+	hasBinaryResp      bool
+	hasBearerAuth      bool
 }
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {

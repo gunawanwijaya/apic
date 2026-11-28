@@ -217,6 +217,14 @@ type queryStringView struct {
 	DecodeBody string
 }
 
+type errorCaseView struct {
+	StatusCode  int    // exact HTTP code (e.g. 400, 404, 422); 0 for range/default
+	RangeClass  int    // 4 for 4XX, 5 for 5XX; 0 otherwise
+	IsDefault   bool   // true for "default"
+	GoType      string // e.g. "ValidationError", "ProblemDetails", "CreateUser422Error"
+	ContentType string // "application/problem+json" or "application/json"
+}
+
 type methodView struct {
 	HTTPMethod             string
 	Path                   string
@@ -246,8 +254,15 @@ type methodView struct {
 	ResponseBinary         bool
 	BinaryContentType      string
 	ResponseHeaders        []paramView
+	ExactErrors            []errorCaseView
+	RangeErrors            []errorCaseView
+	DefaultError           *errorCaseView
 	StreamMode             string // "", "sse", "ndjson", or "jsonseq"
 	StreamContentType      string
 	RequireAuth            bool
 	SecuritySchemesLiteral string
+}
+
+func (m methodView) HasTypedErrors() bool {
+	return len(m.ExactErrors) > 0 || len(m.RangeErrors) > 0 || m.DefaultError != nil
 }

@@ -1,6 +1,6 @@
 {{ define "client_stream" -}}
 {{- if or .HasStream .HasBinaryResp }}
-func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, accept string, hdrs http.Header, req any) (*http.Response, error) {
+func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, accept string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (*http.Response, error) {
 	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return nil, err
@@ -17,7 +17,7 @@ func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, acc
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, err := _apic.decodeResponse(resp)
+		_, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
 		if err == nil {
 			err = &APIError{ErrorCode: resp.StatusCode, Description: http.StatusText(resp.StatusCode)}
 		}
@@ -28,8 +28,8 @@ func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, acc
 {{- end }}
 
 {{- if .HasBinaryResp }}
-func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any) (io.ReadCloser, string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
-	resp, err := _apic.openStream(ctx, c, method, path, "", hdrs, req)
+func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (io.ReadCloser, string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
+	resp, err := _apic.openStream(ctx, c, method, path, "", hdrs, req{{ if .HasTypedErrors }}, errFn{{ end }})
 	if err != nil {
 		return nil, ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}

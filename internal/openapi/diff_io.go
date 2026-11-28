@@ -153,11 +153,111 @@ func primaryResponseInfo(doc *Document, resps map[string]*Response) (code string
 	return "", "empty", "empty", nil
 }
 
+func errorResponseMediaInfo(doc *Document, r *Response) (ct string, sig string) {
+	if r == nil || len(r.Content) == 0 {
+		return "", "empty"
+	}
+	for _, media := range []string{"application/problem+json", "application/json"} {
+		if mt := findMedia(doc, r.Content, media); mt != nil {
+			if mt.Schema == nil && media == "application/problem+json" {
+				return media, "problem"
+			}
+			return media, schemaSignature(mt.Schema)
+		}
+	}
+	var cts []string
+	for k := range r.Content {
+		cts = append(cts, k)
+	}
+	sort.Strings(cts)
+	for _, k := range cts {
+		bm := baseMedia(k)
+		if strings.HasSuffix(bm, "+json") {
+			if mt := resolveMediaTypeRef(doc, r.Content[k]); mt != nil {
+				return bm, schemaSignature(mt.Schema)
+			}
+		}
+	}
+	return "", "empty"
+}
+
+func isErrorStatusKey(code string) bool {
+	c := strings.TrimSpace(code)
+	if strings.EqualFold(c, "default") {
+		return true
+	}
+	return len(c) == 3 && c[0] != '2'
+}
+
+func diffErrorResponses(opKey string, oldDoc *Document, oldResps map[string]*Response, newDoc *Document, newResps map[string]*Response, out *[]Change) {
+	collect := func(doc *Document, resps map[string]*Response) map[string][2]string {
+		m := make(map[string][2]string)
+		for code, r := range resps {
+			if !isErrorStatusKey(code) {
+				continue
+			}
+			ct, sig := errorResponseMediaInfo(doc, r)
+			if ct == "" {
+				continue
+			}
+			m[strings.ToUpper(strings.TrimSpace(code))] = [2]string{ct, sig}
+		}
+		return m
+	}
+	oldErrs := collect(oldDoc, oldResps)
+	newErrs := collect(newDoc, newResps)
+
+	for code, oi := range oldErrs {
+		target := opKey + " (error " + code + ")"
+		ni, ok := newErrs[code]
+		if !ok {
+			*out = append(*out, Change{
+				Kind:     ChangeRemoved,
+				Breaking: true,
+				Scope:    "errorResponse",
+				Target:   target,
+				Detail:   fmt.Sprintf("typed error response (%s) removed", oi[1]),
+			})
+			continue
+		}
+		if oi[0] != ni[0] {
+			*out = append(*out, Change{
+				Kind:     ChangeModified,
+				Breaking: true,
+				Scope:    "errorResponse",
+				Target:   target,
+				Detail:   fmt.Sprintf("media type changed from %s to %s", oi[0], ni[0]),
+			})
+		}
+		if oi[1] != ni[1] {
+			*out = append(*out, Change{
+				Kind:     ChangeModified,
+				Breaking: true,
+				Scope:    "errorResponse",
+				Target:   target,
+				Detail:   fmt.Sprintf("schema changed from %s to %s", oi[1], ni[1]),
+			})
+		}
+	}
+	for code, ni := range newErrs {
+		if _, ok := oldErrs[code]; !ok {
+			*out = append(*out, Change{
+				Kind:     ChangeAdded,
+				Breaking: false,
+				Scope:    "errorResponse",
+				Target:   opKey + " (error " + code + ")",
+				Detail:   fmt.Sprintf("typed error response added (%s, %s)", ni[0], ni[1]),
+			})
+		}
+	}
+}
+
 func diffResponses(opKey string, oldDoc *Document, oldResps map[string]*Response, newDoc *Document, newResps map[string]*Response, out *[]Change) {
 	oldCode, oldCT, oldSig, oldHdrs := primaryResponseInfo(oldDoc, oldResps)
 	newCode, newCT, newSig, newHdrs := primaryResponseInfo(newDoc, newResps)
 
 	diffResponseHeaders(opKey, oldHdrs, newHdrs, out)
+	diffErrorResponses(opKey, oldDoc, oldResps, newDoc, newResps, out)
 
 	if oldCT != newCT {
 		*out = append(*out, Change{

@@ -99,4 +99,122 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("api error %d: %s", e.ErrorCode, e.Description)
 {{- end }}
 }
+
+{{- if .HasTypedErrors }}
+type _apicStatusError interface {
+	error
+	_apicStatusInfo() (int, string, any)
+}
+
+// StatusError represents a typed non-2xx HTTP error response (including RFC 9457 Problem Details).
+type StatusError[T any] struct {
+	StatusCode  int
+	ContentType string
+	Body        T
+	Raw         json.RawMessage
+}
+
+// NewStatusError constructs a typed JSON error response for server handlers.
+func NewStatusError[T any](statusCode int, body T) *StatusError[T] {
+	return &StatusError[T]{
+		StatusCode:  statusCode,
+		ContentType: "application/json",
+		Body:        body,
+	}
+}
+
+// NewProblemError constructs an RFC 9457 application/problem+json error response for server handlers.
+func NewProblemError[T any](statusCode int, body T) *StatusError[T] {
+	return &StatusError[T]{
+		StatusCode:  statusCode,
+		ContentType: "application/problem+json",
+		Body:        body,
+	}
+}
+
+func (e *StatusError[T]) Error() string {
+	if msg := strings.TrimSpace(string(e.Raw)); msg != "" {
+		return fmt.Sprintf("api error %d: %s", e.StatusCode, msg)
+	}
+	return fmt.Sprintf("api error %d: %s", e.StatusCode, http.StatusText(e.StatusCode))
+}
+
+func (e *StatusError[T]) Unwrap() error {
+	desc := strings.TrimSpace(string(e.Raw))
+	if desc == "" {
+		desc = http.StatusText(e.StatusCode)
+	}
+	return &APIError{
+		ErrorCode:   e.StatusCode,
+		Description: desc,
+	}
+}
+
+func (e *StatusError[T]) _apicStatusInfo() (int, string, any) {
+	ct := e.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	return e.StatusCode, ct, e.Body
+}
+{{- end }}
+
+{{- if .UsesBuiltinProblem }}
+// {{ .ProblemTypeName }} represents an RFC 9457 Problem Details object (application/problem+json).
+type {{ .ProblemTypeName }} struct {
+	Type       *string                    `json:"type,omitzero"`
+	Title      *string                    `json:"title,omitzero"`
+	Status     *int64                     `json:"status,omitzero"`
+	Detail     *string                    `json:"detail,omitzero"`
+	Instance   *string                    `json:"instance,omitzero"`
+	Extensions map[string]json.RawMessage `json:"-"`
+}
+
+func (p {{ .ProblemTypeName }}) MarshalJSON() ([]byte, error) {
+	m := make(map[string]any, len(p.Extensions)+5)
+	for k, v := range p.Extensions {
+		m[k] = v
+	}
+	if p.Type != nil {
+		m["type"] = *p.Type
+	}
+	if p.Title != nil {
+		m["title"] = *p.Title
+	}
+	if p.Status != nil {
+		m["status"] = *p.Status
+	}
+	if p.Detail != nil {
+		m["detail"] = *p.Detail
+	}
+	if p.Instance != nil {
+		m["instance"] = *p.Instance
+	}
+	return json.Marshal(m)
+}
+
+func (p *{{ .ProblemTypeName }}) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	type alias {{ .ProblemTypeName }}
+	var aux alias
+	if err := json.Unmarshal(trimmed, &aux); err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &all); err != nil {
+		return err
+	}
+	for _, k := range []string{"type", "title", "status", "detail", "instance"} {
+		delete(all, k)
+	}
+	if len(all) > 0 {
+		aux.Extensions = all
+	}
+	*p = {{ .ProblemTypeName }}(aux)
+	return nil
+}
+{{- end }}
 {{- end }}

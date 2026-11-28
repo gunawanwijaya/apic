@@ -23,6 +23,23 @@ func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any
 {{- end }}
 
 func (_apicRuntime) writeServerError(s *Server, w http.ResponseWriter, r *http.Request, err error) {
+{{- if .HasTypedErrors }}
+	var statusErr _apicStatusError
+	if errors.As(err, &statusErr) {
+		code, ct, body := statusErr._apicStatusInfo()
+		if code < 100 || code > 599 {
+			code = http.StatusBadRequest
+		}
+		if ct == "" {
+			ct = "application/json"
+		}
+		w.Header().Set("Content-Type", ct)
+		raw, _ := json.Marshal(body)
+		w.WriteHeader(code)
+		_, _ = w.Write(raw)
+		return
+	}
+{{- end }}
 	w.Header().Set("Content-Type", "application/json")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {

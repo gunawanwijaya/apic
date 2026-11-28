@@ -1,7 +1,41 @@
+{{ define "client_error_decoder" -}}
+{{- if $.HasTypedErrors }}
+{{- if .HasTypedErrors }}
+	errFn := func(status int, ct string, raw []byte) error {
+{{- if .ExactErrors }}
+		switch status {
+{{- range .ExactErrors }}
+		case {{ .StatusCode }}:
+			return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+{{- end }}
+		}
+{{- end }}
+{{- if .RangeErrors }}
+		switch status / 100 {
+{{- range .RangeErrors }}
+		case {{ .RangeClass }}:
+			return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+{{- end }}
+		}
+{{- end }}
+{{- if .DefaultError }}
+		return _apicDecodeStatusError[{{ .DefaultError.GoType }}](status, ct, raw)
+{{- else }}
+		return nil
+{{- end }}
+	}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{ define "client_methods" -}}
 {{ range .Methods -}}
 {{- $hasPathOrQuery := or .PathParams .QueryParams .QueryString -}}
 {{- $hasHdrOrCookie := or .HeaderParams .CookieParams -}}
+{{- $errFnArg := "" -}}
+{{- if $.HasTypedErrors -}}
+{{- if .HasTypedErrors }}{{ $errFnArg = ", errFn" }}{{ else }}{{ $errFnArg = ", nil" }}{{ end -}}
+{{- end -}}
 {{- if .Doc }}
 // {{ .GoName }}: {{ .Doc }}
 {{- end }}
@@ -9,7 +43,8 @@
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error] {
 	return func(yield func({{ .ResponseType }}, error) bool) {
 {{ template "client_params" . }}
-		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ printf "%q" .StreamContentType }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+{{ template "client_error_decoder" . }}
+		resp, err := _apic.openStream(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ printf "%q" .StreamContentType }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}{{ $errFnArg }})
 		if err != nil {
 			var zero {{ .ResponseType }}
 			yield(zero, err)
@@ -40,15 +75,16 @@ func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) iter
 func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error) {
 	var out {{ .ResponseType }}
 {{ template "client_params" . }}
+{{ template "client_error_decoder" . }}
 {{- if .ResponseBinary }}
-	body, ct{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}{{ end }}, err := _apic.callBinary(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }})
+	body, ct{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}{{ end }}, err := _apic.callBinary(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}{{ $errFnArg }})
 	if err != nil {
 		return out, err
 	}
 	out.Body = body
 	out.ContentType = ct
 {{- else }}
-	{{ if $.HasRespHeaders }}{{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}, {{ end }}err := _apic.call(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}, {{ if .ResponseEmpty }}nil{{ else if .ResponseEmbedded }}&out{{ else }}&out.Result{{ end }})
+	{{ if $.HasRespHeaders }}{{ if .ResponseHeaders }}respHdrs{{ else }}_{{ end }}, {{ end }}err := _apic.call(ctx, c, {{ printf "%q" .HTTPMethod }}, {{ if $hasPathOrQuery }}reqPath{{ else }}{{ printf "%q" .Path }}{{ end }}, {{ if $hasHdrOrCookie }}hdrs{{ else }}nil{{ end }}, {{ if .HasBody }}req{{ else }}nil{{ end }}, {{ if .ResponseEmpty }}nil{{ else if .ResponseEmbedded }}&out{{ else }}&out.Result{{ end }}{{ $errFnArg }})
 	if err != nil {
 		return out, err
 	}

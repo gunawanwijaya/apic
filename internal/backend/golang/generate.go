@@ -22,43 +22,46 @@ type Options struct {
 }
 
 type templateData struct {
-	Title            string
-	Version          string
-	SourceSHA        string
-	Package          string
-	Imports          []string
-	ServerSpec       serverSpecView
-	SecuritySchemes  []securitySchemeView
-	HasServerAuth    bool
-	Envelope         *envelopeView
-	HasServerInt     bool
-	HasServerFloat   bool
-	HasServerBool    bool
-	HasServerTime    bool
-	HasClientInt     bool
-	HasClientFloat   bool
-	HasClientBool    bool
-	HasClientTime    bool
-	HasRespHeaders   bool
-	HasFormBody      bool
-	HasFileType      bool
-	HasUpload        bool
-	HasRefUnion      bool
-	HasDiscUnion     bool
-	HasOverlap       bool
-	HasWebhookSecret bool
-	HasStream        bool
-	HasSSE           bool
-	HasNDJSON        bool
-	HasJSONSeq       bool
-	HasBinaryResp    bool
-	EnableClient     bool
-	EnableServer     bool
-	EnableWebhook    bool
-	Schemas          []schemaView
-	InlineUnions     []inlineUnionView
-	Methods          []methodView
-	Webhooks         []webhookView
+	Title              string
+	Version            string
+	SourceSHA          string
+	Package            string
+	Imports            []string
+	ServerSpec         serverSpecView
+	SecuritySchemes    []securitySchemeView
+	HasServerAuth      bool
+	Envelope           *envelopeView
+	HasServerInt       bool
+	HasServerFloat     bool
+	HasServerBool      bool
+	HasServerTime      bool
+	HasClientInt       bool
+	HasClientFloat     bool
+	HasClientBool      bool
+	HasClientTime      bool
+	HasRespHeaders     bool
+	HasTypedErrors     bool
+	UsesBuiltinProblem bool
+	ProblemTypeName    string
+	HasFormBody        bool
+	HasFileType        bool
+	HasUpload          bool
+	HasRefUnion        bool
+	HasDiscUnion       bool
+	HasOverlap         bool
+	HasWebhookSecret   bool
+	HasStream          bool
+	HasSSE             bool
+	HasNDJSON          bool
+	HasJSONSeq         bool
+	HasBinaryResp      bool
+	EnableClient       bool
+	EnableServer       bool
+	EnableWebhook      bool
+	Schemas            []schemaView
+	InlineUnions       []inlineUnionView
+	Methods            []methodView
+	Webhooks           []webhookView
 }
 
 // Generate compiles any normalized OpenAPI Document into a single gofmt-formatted Go source file.
@@ -83,6 +86,10 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	schemas := e.buildSchemas()
 	securitySchemes := e.buildSecuritySchemes()
 	methods := e.buildMethods(securitySchemes)
+	for i := range e.extraStructs {
+		st := e.extraStructs[i]
+		schemas = append(schemas, schemaView{Struct: &st})
+	}
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
 	hasStream := e.hasSSE || e.hasNDJSON || e.hasJSONSeq
@@ -153,41 +160,45 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
 			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, e.usesTime,
+			e.hasTypedErrors, e.usesBuiltinProblem,
 			needsServerStrings, hasWebhookSecret, e.usesRawJSON, e.needsNetURL,
 			needsClientStrconv, needsServerStrconv,
 		),
-		ServerSpec:       srvSpec,
-		SecuritySchemes:  securitySchemes,
-		HasServerAuth:    hasServerAuth,
-		Envelope:         env,
-		HasServerInt:     hasServerInt || (enableClient && hasClientInt),
-		HasServerFloat:   hasServerFloat || (enableClient && hasClientFloat),
-		HasServerBool:    hasServerBool || (enableClient && hasClientBool),
-		HasServerTime:    hasServerTime || (enableClient && hasClientTime),
-		HasClientInt:     hasClientInt,
-		HasClientFloat:   hasClientFloat,
-		HasClientBool:    hasClientBool,
-		HasClientTime:    hasClientTime,
-		HasRespHeaders:   e.hasRespHeaders,
-		HasFormBody:      e.hasFormBody,
-		HasFileType:      hasFileType,
-		HasUpload:        hasUpload,
-		HasRefUnion:      hasRefUnion,
-		HasDiscUnion:     hasDisc,
-		HasOverlap:       hasOverlap,
-		HasWebhookSecret: hasWebhookSecret,
-		HasStream:        hasStream,
-		HasSSE:           e.hasSSE,
-		HasNDJSON:        e.hasNDJSON,
-		HasJSONSeq:       e.hasJSONSeq,
-		HasBinaryResp:    e.hasBinaryResp,
-		EnableClient:     enableClient,
-		EnableServer:     enableServer,
-		EnableWebhook:    enableWebhook,
-		Schemas:          schemas,
-		InlineUnions:     inlineUnions,
-		Methods:          methods,
-		Webhooks:         webhooks,
+		ServerSpec:         srvSpec,
+		SecuritySchemes:    securitySchemes,
+		HasServerAuth:      hasServerAuth,
+		Envelope:           env,
+		HasServerInt:       hasServerInt || (enableClient && hasClientInt),
+		HasServerFloat:     hasServerFloat || (enableClient && hasClientFloat),
+		HasServerBool:      hasServerBool || (enableClient && hasClientBool),
+		HasServerTime:      hasServerTime || (enableClient && hasClientTime),
+		HasClientInt:       hasClientInt,
+		HasClientFloat:     hasClientFloat,
+		HasClientBool:      hasClientBool,
+		HasClientTime:      hasClientTime,
+		HasRespHeaders:     e.hasRespHeaders,
+		HasTypedErrors:     e.hasTypedErrors,
+		UsesBuiltinProblem: e.usesBuiltinProblem,
+		ProblemTypeName:    e.problemTypeName,
+		HasFormBody:        e.hasFormBody,
+		HasFileType:        hasFileType,
+		HasUpload:          hasUpload,
+		HasRefUnion:        hasRefUnion,
+		HasDiscUnion:       hasDisc,
+		HasOverlap:         hasOverlap,
+		HasWebhookSecret:   hasWebhookSecret,
+		HasStream:          hasStream,
+		HasSSE:             e.hasSSE,
+		HasNDJSON:          e.hasNDJSON,
+		HasJSONSeq:         e.hasJSONSeq,
+		HasBinaryResp:      e.hasBinaryResp,
+		EnableClient:       enableClient,
+		EnableServer:       enableServer,
+		EnableWebhook:      enableWebhook,
+		Schemas:            schemas,
+		InlineUnions:       inlineUnions,
+		Methods:            methods,
+		Webhooks:           webhooks,
 	}
 
 	var raw bytes.Buffer
@@ -233,6 +244,7 @@ func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
 	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, usesTime bool,
+	hasTypedErrors, usesBuiltinProblem bool,
 	needsServerStrings, hasWebhookSecret, usesRawJSON, needsNetURL bool,
 	needsClientStrconv, needsServerStrconv bool,
 ) []string {
@@ -246,6 +258,15 @@ func computeImports(
 		imps["time"] = true
 	}
 	if hasEnvelope || usesRawJSON || hasFormJSON {
+		imps["encoding/json"] = true
+	}
+	if hasTypedErrors {
+		imps["encoding/json"] = true
+		imps["net/http"] = true
+		imps["strings"] = true
+	}
+	if usesBuiltinProblem {
+		imps["bytes"] = true
 		imps["encoding/json"] = true
 	}
 	if hasFileType {

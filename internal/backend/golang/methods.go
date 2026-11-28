@@ -363,6 +363,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				}
 			}
 
+			exactErrs, rangeErrs, defErr := e.buildMethodErrors(goName, op)
 			reqAuth, allowedSchemes := e.resolveMethodSecurity(op, supportedSchemes)
 
 			mv := methodView{
@@ -388,6 +389,9 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				ResponseBinary:         res.binary,
 				BinaryContentType:      res.binaryCT,
 				ResponseHeaders:        respHeaders,
+				ExactErrors:            exactErrs,
+				RangeErrors:            rangeErrs,
+				DefaultError:           defErr,
 				StreamMode:             res.streamMode,
 				StreamContentType:      res.streamCT,
 				RequireAuth:            reqAuth,
