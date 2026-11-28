@@ -21,42 +21,48 @@ import (
 var buildVersion = ""
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		writeUsage(stderr)
+		return 2
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "spec":
-		if err := runSpec(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "apic spec: %v\n", err)
-			os.Exit(1)
+		if err := runSpec(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "apic spec: %v\n", err)
+			return 1
 		}
 	case "upgrade":
-		if err := runUpgrade(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "apic upgrade: %v\n", err)
-			os.Exit(1)
+		if err := runUpgrade(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "apic upgrade: %v\n", err)
+			return 1
 		}
 	case "gen":
-		if err := runGen(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "apic gen: %v\n", err)
-			os.Exit(1)
+		if err := runGen(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "apic gen: %v\n", err)
+			return 1
 		}
 	case "diff":
-		if err := runDiff(os.Args[2:], os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "apic diff: %v\n", err)
-			os.Exit(1)
+		if err := runDiff(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "apic diff: %v\n", err)
+			return 1
 		}
 	case "version", "-v", "--version":
 		info, ok := debug.ReadBuildInfo()
-		fmt.Println(formatVersion(info, ok))
+		fmt.Fprintln(stdout, formatVersion(info, ok))
 	default:
-		usage()
-		os.Exit(2)
+		writeUsage(stderr)
+		return 2
 	}
+	return 0
 }
 
-func runSpec(args []string) error {
+func runSpec(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	format := fs.String("format", "telegram/bot", "Upstream spec format (telegram/bot)")
 	in := fs.String("in", "https://core.telegram.org/bots/api.md", "Upstream URL or local shard directory")
 	out := fs.String("out", "openapi.json", "Output OpenAPI JSON path")
@@ -91,7 +97,7 @@ func runSpec(args []string) error {
 		if err := os.WriteFile(*out, raw, 0o644); err != nil {
 			return err
 		}
-		fmt.Printf("compiled OpenAPI %s (%s %s): %d schemas, %d methods -> %s\n",
+		fmt.Fprintf(w, "compiled OpenAPI %s (%s %s): %d schemas, %d methods -> %s\n",
 			doc.OpenAPI, doc.Info.Title, doc.Info.Version,
 			len(doc.Components.Schemas), len(doc.Paths), *out)
 		return nil
@@ -100,8 +106,9 @@ func runSpec(args []string) error {
 	}
 }
 
-func runUpgrade(args []string) error {
+func runUpgrade(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	in := fs.String("in", "swagger.json", "Input Swagger 2.0 or OpenAPI 3.x JSON path")
 	out := fs.String("out", "openapi.json", "Output OpenAPI JSON path")
 	target := fs.String("target", "3.2", "Target OpenAPI version (3.2 or 3.1)")
@@ -127,12 +134,13 @@ func runUpgrade(args []string) error {
 	}
 	var doc openapi.Document
 	_ = json.Unmarshal(upgraded, &doc)
-	fmt.Printf("upgraded %s -> %s (OpenAPI %s)\n", *in, *out, doc.OpenAPI)
+	fmt.Fprintf(w, "upgraded %s -> %s (OpenAPI %s)\n", *in, *out, doc.OpenAPI)
 	return nil
 }
 
-func runGen(args []string) error {
+func runGen(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	in := fs.String("in", "openapi.json", "Input Swagger 2.0 or OpenAPI 3.x JSON path")
 	out := fs.String("out", "apic_gen.go", "Output Go file path")
 	pkg := fs.String("pkg", "sdk", "Target Go package name")
@@ -173,12 +181,13 @@ func runGen(args []string) error {
 	if err := os.WriteFile(*out, code, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("generated %s (package %s, %d bytes)\n", *out, *pkg, len(code))
+	fmt.Fprintf(w, "generated %s (package %s, %d bytes)\n", *out, *pkg, len(code))
 	return nil
 }
 
 func runDiff(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "Emit machine-readable JSON diff report")
 	failOnBreaking := fs.Bool("fail-on-breaking", false, "Exit non-zero if any breaking change is detected")
 	if err := fs.Parse(args); err != nil {
@@ -265,8 +274,8 @@ func formatVersion(info *debug.BuildInfo, ok bool) string {
 	return fmt.Sprintf("apic %s (%s)", ver, goVer)
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `Usage:
+func writeUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage:
   apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json [-target 3.2|3.1]
   apic upgrade -in <swagger-or-openapi.json> -out openapi.json [-target 3.2|3.1]
   apic gen     -in openapi.json -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list]

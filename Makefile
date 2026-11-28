@@ -1,4 +1,4 @@
-.PHONY: build vet test cover examples smoke-telegram clean
+.PHONY: build vet test cover bench fuzz examples smoke-telegram clean
 
 build:
 	mkdir -p bin
@@ -14,6 +14,14 @@ cover: vet
 	go test -race -coverpkg=./... -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -n 15
 	@rm -f coverage.out
+
+bench:
+	go test -run=^$$ -bench=. -benchmem ./internal/openapi ./internal/backend/golang
+
+fuzz:
+	go test -run=^$$ -fuzz=FuzzParseAndUpgrade -fuzztime=5s ./internal/openapi
+	go test -run=^$$ -fuzz=FuzzDiff -fuzztime=5s ./internal/openapi
+	go test -run=^$$ -fuzz=FuzzGenerate -fuzztime=5s ./internal/backend/golang
 
 examples:
 	cd examples/rest-openapi && go generate . && go vet . && go test -race -v .

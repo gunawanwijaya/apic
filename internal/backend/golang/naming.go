@@ -45,8 +45,23 @@ func toExportedMethod(opID string) string {
 		return "Call"
 	}
 	runes := []rune(opID)
-	runes[0] = unicode.ToUpper(runes[0])
-	return string(runes)
+	plainIdent := unicode.IsLetter(runes[0])
+	hasAlnum := false
+	for _, r := range runes {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasAlnum = true
+		} else {
+			plainIdent = false
+		}
+	}
+	if !hasAlnum {
+		return "Call"
+	}
+	if plainIdent {
+		runes[0] = unicode.ToUpper(runes[0])
+		return string(runes)
+	}
+	return toExportedIdent(opID)
 }
 
 func uniqueFieldName(base string, seen map[string]int) string {
