@@ -285,12 +285,14 @@ func (e *emitter) pickInlineUnionName(propHint string, allRefs bool, parts []str
 	switch {
 	case allRefs && propHint != "":
 		base = toExportedIdent(propHint) + "Union"
-	case len(parts) == 2:
-		base = parts[0] + "Or" + parts[1]
 	case len(parts) > 2:
 		base = parts[0] + "Or" + parts[1] + "Union"
-	default:
+	case len(parts) >= 2:
+		base = parts[0] + "Or" + parts[1]
+	case len(parts) >= 1:
 		base = parts[0] + "Union"
+	default:
+		base = "Union"
 	}
 	cand := base
 	for n := 2; e.usedNames[cand]; n++ {
@@ -301,21 +303,22 @@ func (e *emitter) pickInlineUnionName(propHint string, allRefs bool, parts []str
 }
 
 func (e *emitter) detectIntConstUnion(variants []string) *constUnionView {
-	if len(variants) != 2 || e.doc.Components == nil {
+	if len(variants) < 2 || len(variants) > 2 || e.doc.Components == nil {
 		return nil
 	}
-	s0, s1 := e.doc.Components.Schemas[variants[0]], e.doc.Components.Schemas[variants[1]]
+	v0, v1 := variants[0], variants[1]
+	s0, s1 := e.doc.Components.Schemas[v0], e.doc.Components.Schemas[v1]
 	if s0 == nil || s1 == nil {
 		return nil
 	}
 	for prop, p0 := range s0.Properties {
 		if val, ok := intConstValue(p0.Const); ok && s1.Properties[prop] != nil && s1.Properties[prop].Const == nil {
-			return &constUnionView{JSONField: prop, ConstValue: val, MatchedVariant: variants[0], OtherVariant: variants[1]}
+			return &constUnionView{JSONField: prop, ConstValue: val, MatchedVariant: v0, OtherVariant: v1}
 		}
 	}
 	for prop, p1 := range s1.Properties {
 		if val, ok := intConstValue(p1.Const); ok && s0.Properties[prop] != nil && s0.Properties[prop].Const == nil {
-			return &constUnionView{JSONField: prop, ConstValue: val, MatchedVariant: variants[1], OtherVariant: variants[0]}
+			return &constUnionView{JSONField: prop, ConstValue: val, MatchedVariant: v1, OtherVariant: v0}
 		}
 	}
 	return nil

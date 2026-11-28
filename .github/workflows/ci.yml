@@ -52,7 +52,7 @@ jobs:
           {
             echo "### Coverage Leaderboard"
             echo '```text'
-            go run ./scripts/devstats cover -by=file -count=1 -tick=5s -warn-cover=80 -min-total=85 -color=never
+            go run ./scripts/devstats cover -by=file -count=1 -tick=5s -warn-cover=80 -min-total=85 -fail-on-warn -color=never
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
