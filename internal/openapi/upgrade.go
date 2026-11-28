@@ -5,16 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
-// UpgradeOptions configures target OpenAPI dialect emission.
+// UpgradeOptions configures target OpenAPI dialect emission and external $ref bundling.
 type UpgradeOptions struct {
 	// Target controls the output OpenAPI version ("", "3.2", "3.2.1" -> "3.2.1"; "3.1", "3.1.0", "3.1.1" -> "3.1.1").
 	Target string
+	// BaseDir is the directory used to resolve relative local external $ref files.
+	BaseDir string
+	// BaseURL is an optional base URL used to resolve relative external $ref links when loaded remotely.
+	BaseURL string
+	// AllowRemote enables fetching http:// and https:// external $ref documents.
+	AllowRemote bool
 }
 
-// ParseAndUpgrade upgrades any Swagger 2.0, OpenAPI 3.0.x, 3.1.x, or 3.2.x JSON payload
-// into a normalized, component-resolved OpenAPI Document.
+// ParseAndUpgrade upgrades any Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x JSON or YAML payload
+// into a normalized, bundled, component-resolved OpenAPI Document.
 func ParseAndUpgrade(raw []byte, opts UpgradeOptions) (*Document, error) {
 	upgraded, err := UpgradeBytes(raw, opts)
 	if err != nil {
@@ -59,21 +67,30 @@ func ClampTarget(doc *Document, target string) error {
 	return nil
 }
 
-// UpgradeBytes rewrites a raw JSON specification (Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x)
-// into canonical OpenAPI 3.2.1 (or 3.1.1 when opts.Target == "3.1").
+// UpgradeBytes rewrites a raw JSON or YAML specification (Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x)
+// into canonical OpenAPI 3.2.1 JSON (or 3.1.1 when opts.Target == "3.1").
 func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 	targetVer, err := normalizeTarget(opts.Target)
 	if err != nil {
 		return nil, err
 	}
 
-	rootAny, err := decodePreservingPropertyOrder(raw)
+	jsonBytes, err := yaml.ToJSON(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode spec: %w", err)
+	}
+
+	rootAny, err := decodePreservingPropertyOrder(jsonBytes)
 	if err != nil {
 		return nil, fmt.Errorf("decode spec JSON: %w", err)
 	}
 	root, ok := rootAny.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("spec root must be a JSON object")
+		return nil, fmt.Errorf("spec root must be a JSON/YAML object")
+	}
+
+	if err := bundleExternalRefs(root, opts); err != nil {
+		return nil, err
 	}
 
 	swagVer, _ := root["swagger"].(string)

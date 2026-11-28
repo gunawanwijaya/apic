@@ -109,9 +109,10 @@ func runSpec(args []string, w io.Writer) error {
 func runUpgrade(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	in := fs.String("in", "swagger.json", "Input Swagger 2.0 or OpenAPI 3.x JSON path")
+	in := fs.String("in", "swagger.json", "Input Swagger 2.0 or OpenAPI 3.x JSON/YAML path")
 	out := fs.String("out", "openapi.json", "Output OpenAPI JSON path")
 	target := fs.String("target", "3.2", "Target OpenAPI version (3.2 or 3.1)")
+	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -120,7 +121,11 @@ func runUpgrade(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	upgraded, err := openapi.UpgradeBytes(raw, openapi.UpgradeOptions{Target: *target})
+	upgraded, err := openapi.UpgradeBytes(raw, openapi.UpgradeOptions{
+		Target:      *target,
+		BaseDir:     filepath.Dir(*in),
+		AllowRemote: *allowRemote,
+	})
 	if err != nil {
 		return fmt.Errorf("upgrade %s: %w", *in, err)
 	}
@@ -141,16 +146,17 @@ func runUpgrade(args []string, w io.Writer) error {
 func runGen(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	in := fs.String("in", "openapi.json", "Input Swagger 2.0 or OpenAPI 3.x JSON path")
+	in := fs.String("in", "openapi.json", "Input Swagger 2.0 or OpenAPI 3.x JSON/YAML path")
 	out := fs.String("out", "apic_gen.go", "Output Go file path")
 	pkg := fs.String("pkg", "sdk", "Target Go package name")
 	components := fs.String("components", "", "Comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
+	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	doc, err := readSpec(*in)
+	doc, err := readSpec(*in, *allowRemote)
 	if err != nil {
 		return err
 	}
@@ -190,18 +196,19 @@ func runDiff(args []string, w io.Writer) error {
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "Emit machine-readable JSON diff report")
 	failOnBreaking := fs.Bool("fail-on-breaking", false, "Exit non-zero if any breaking change is detected")
+	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: apic diff [-json] [-fail-on-breaking] <old.json> <new.json>")
+		return fmt.Errorf("usage: apic diff [-json] [-fail-on-breaking] [-allow-remote] <old.(json|yaml)> <new.(json|yaml)>")
 	}
 
-	oldDoc, err := readSpec(fs.Arg(0))
+	oldDoc, err := readSpec(fs.Arg(0), *allowRemote)
 	if err != nil {
 		return err
 	}
-	newDoc, err := readSpec(fs.Arg(1))
+	newDoc, err := readSpec(fs.Arg(1), *allowRemote)
 	if err != nil {
 		return err
 	}
@@ -225,12 +232,15 @@ func runDiff(args []string, w io.Writer) error {
 	return nil
 }
 
-func readSpec(path string) (*openapi.Document, error) {
+func readSpec(path string, allowRemote bool) (*openapi.Document, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := openapi.ParseAndUpgrade(raw, openapi.UpgradeOptions{})
+	doc, err := openapi.ParseAndUpgrade(raw, openapi.UpgradeOptions{
+		BaseDir:     filepath.Dir(path),
+		AllowRemote: allowRemote,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -277,9 +287,9 @@ func formatVersion(info *debug.BuildInfo, ok bool) string {
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
   apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json [-target 3.2|3.1]
-  apic upgrade -in <swagger-or-openapi.json> -out openapi.json [-target 3.2|3.1]
-  apic gen     -in openapi.json -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list]
-  apic diff    [-json] [-fail-on-breaking] <old.json> <new.json>
+  apic upgrade -in <spec.json|yaml> -out openapi.json [-target 3.2|3.1] [-allow-remote]
+  apic gen     -in <spec.json|yaml> -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list] [-allow-remote]
+  apic diff    [-json] [-fail-on-breaking] [-allow-remote] <old.json|yaml> <new.json|yaml>
   apic version`)
 }
 
