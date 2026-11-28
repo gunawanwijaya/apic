@@ -236,6 +236,12 @@ func TestYAMLToJSONAdditionalCoverage(t *testing.T) {
 	if fm["extra"] != float64(9) || fm["2"] != true || fm["false"] != "f" {
 		t.Fatalf("unexpected flow_map: %#v", fm)
 	}
+	// Multi-line root-level flow mapping with YAML-only syntax (unquoted keys + trailing comma)
+	flowDoc := "{\n  a: 1,\n  b: [true, false,],\n}\n"
+	flowJS, err := yaml.ToJSON([]byte(flowDoc))
+	if err != nil || !json.Valid(flowJS) {
+		t.Fatalf("multi-line root flow mapping failed: out=%q err=%v", flowJS, err)
+	}
 
 	moreErrs := []struct {
 		name    string

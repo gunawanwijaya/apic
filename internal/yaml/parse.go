@@ -105,6 +105,7 @@ func (p *yamlParser) parseBlockNode(minIndent int) (*yamlNode, error) {
 		return p.parseBlockMap(ln.indent)
 	}
 	if ln.text[0] == '{' || ln.text[0] == '[' {
+		p.pos++
 		return p.parseFlowFromLines(ln.text, ln.num)
 	}
 	if style, chomp, expIndent, isBlk, err := parseBlockScalarHeader(ln.text, ln.num); isBlk {
