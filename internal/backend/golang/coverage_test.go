@@ -12,6 +12,7 @@ import (
 )
 
 func TestBackendCoverageMatrixE2E(t *testing.T) {
+	t.Parallel()
 	const rKey = "\x24ref"
 	ref := func(p string) map[string]any { return map[string]any{rKey: p} }
 
@@ -330,6 +331,7 @@ import (
 )
 
 func TestCoverageMatrixRoundTrip(t *testing.T) {
+	t.Parallel()
 	day := Date{Time: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
 	now := time.Date(2026, 11, 29, 15, 4, 5, 0, time.UTC)
 

@@ -1,0 +1,42 @@
+version: "2"
+
+run:
+  timeout: 3m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - gosec
+    - nilerr
+    - unconvert
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G107 # CLI explicitly gates remote HTTP $ref / crawler fetches
+        - G301 # standard 0755 output directories
+        - G304 # CLI intentionally reads user-supplied spec/shard paths
+        - G306 # generated source files intentionally use 0644
+  exclusions:
+    presets:
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+      - path: ^cmd/
+        text: "G703:"
+        linters:
+          - gosec
+      - path: ^scripts/
+        linters:
+          - gosec

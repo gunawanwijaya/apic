@@ -12,6 +12,7 @@ import (
 )
 
 func TestModularComponentsOmitzeroAndHardenedServer(t *testing.T) {
+	t.Parallel()
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
 		Info:    openapi.Info{Title: "Billing API", Version: "1.0.0"},
@@ -134,6 +135,7 @@ import (
 )
 
 func TestOmitzeroSlicesHostVarsAndErrorHandling(t *testing.T) {
+	t.Parallel()
 	// 1. omitzero: nil slice omits field, non-nil empty slice []string{} marshals as []
 	rawNil, err := json.Marshal(billing.CreateInvoiceRequest{Amount: 100, Tags: nil})
 	if err != nil || strings.Contains(string(rawNil), "tags") {

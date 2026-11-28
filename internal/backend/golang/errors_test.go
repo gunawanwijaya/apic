@@ -11,6 +11,7 @@ import (
 )
 
 func TestTypedErrorsAndRFC9457ProblemDetailsE2E(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
 		"info": { "title": "Typed Errors & Problem Details", "version": "1.0.0" },
@@ -175,6 +176,7 @@ import (
 )
 
 func TestTypedErrorRoundTrip(t *testing.T) {
+	t.Parallel()
 	var onErrorCalls atomic.Int32
 
 	srv := NewServer().
@@ -333,6 +335,7 @@ func TestTypedErrorRoundTrip(t *testing.T) {
 }
 
 func TestDiffTypedErrorResponses(t *testing.T) {
+	t.Parallel()
 	oldDoc, err := openapi.ParseAndUpgrade([]byte(`{
 		"openapi": "3.2.1",
 		"info": { "title": "ErrDiff", "version": "1.0" },

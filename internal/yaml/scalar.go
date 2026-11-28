@@ -192,21 +192,21 @@ func parseYAMLFloat(s string) (string, bool) {
 	}
 	body := s
 	neg := false
-	if body[0] == '+' {
+	switch body[0] {
+	case '+':
 		body = body[1:]
-	} else if body[0] == '-' {
+	case '-':
 		neg = true
 		body = body[1:]
 	}
 	if body == "" || strings.HasPrefix(body, ".") || strings.HasSuffix(body, ".") {
-		// Reject ".5" or "5." unless formatted cleanly; check strict float digits.
 		if body == "" || (body[0] != '.' && (body[0] < '0' || body[0] > '9')) {
 			return "", false
 		}
 	}
 	for i := 0; i < len(body); i++ {
 		c := body[i]
-		if !((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
+		if (c < '0' || c > '9') && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' {
 			return "", false
 		}
 	}
@@ -303,10 +303,14 @@ func parseHexRune(s string, start, width, line int) (rune, int, error) {
 		return 0, 0, fmt.Errorf("yaml line %d: truncated hex escape", line)
 	}
 	v, err := strconv.ParseUint(s[start:start+width], 16, 32)
-	if err != nil || !utf8.ValidRune(rune(v)) {
+	if err != nil || v > utf8.MaxRune {
 		return 0, 0, fmt.Errorf("yaml line %d: invalid unicode escape %q", line, s[start:start+width])
 	}
-	return rune(v), start + width, nil
+	r := rune(v)
+	if !utf8.ValidRune(r) {
+		return 0, 0, fmt.Errorf("yaml line %d: invalid unicode escape %q", line, s[start:start+width])
+	}
+	return r, start + width, nil
 }
 
 func parseSingleQuoted(s string, line int) (string, int, error) {
@@ -401,7 +405,7 @@ func foldBlockScalar(style, chomp byte, lines []string) string {
 			case ln == "":
 				out.WriteByte('\n')
 			case prev == "":
-				if i >= 2 && lines[i-2] != "" && !currMore && !(len(lines[i-2]) > 0 && (lines[i-2][0] == ' ' || lines[i-2][0] == '\t')) {
+				if i >= 2 && lines[i-2] != "" && !currMore && lines[i-2][0] != ' ' && lines[i-2][0] != '\t' {
 					// Single blank line already emitted one '\n'
 				} else {
 					out.WriteByte('\n')

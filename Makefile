@@ -1,4 +1,10 @@
-.PHONY: build vet test cover bench fuzz stats examples smoke-telegram clean
+.PHONY: build vet test cover bench fuzz stats hooks pre-commit examples smoke-telegram clean
+
+hooks:
+	go run ./scripts/devstats pre-commit -install
+
+pre-commit:
+	go run ./scripts/devstats pre-commit -all
 
 cover: vet
 	go run ./scripts/devstats cover -by=file -warn-cover=80

@@ -11,6 +11,7 @@ import (
 )
 
 func TestMixedRecursiveUnionAndFastMarshalVariant(t *testing.T) {
+	t.Parallel()
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
 		Info:    openapi.Info{Title: "RichDoc API", Version: "1.0.0"},
@@ -82,6 +83,7 @@ import (
 )
 
 func TestMixedSpanRoundTrip(t *testing.T) {
+	t.Parallel()
 	// Nested MetaBox has {"type":""} BEFORE outer SpanBold's {"type":""},
 	// and SpanItalic omits *string Type via omitzero — exercising all marshalVariant paths.
 	tree := richdoc.Span{

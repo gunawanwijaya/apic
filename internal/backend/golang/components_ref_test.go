@@ -12,6 +12,7 @@ import (
 )
 
 func TestComponentRefsDefsTreeShakingAndFieldOrderE2E(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
 		"info": { "title": "GitHub & Pydantic Style", "version": "1.0.0" },
@@ -145,7 +146,7 @@ func TestComponentRefsDefsTreeShakingAndFieldOrderE2E(t *testing.T) {
 	zetaIdx := strings.Index(structBlock, "ZetaName ")
 	alphaIdx := strings.Index(structBlock, "AlphaDesc ")
 	visIdx := strings.Index(structBlock, "Visibility ")
-	if zetaIdx < 0 || alphaIdx < 0 || visIdx < 0 || !(zetaIdx < alphaIdx && alphaIdx < visIdx) {
+	if zetaIdx < 0 || alphaIdx < 0 || visIdx < 0 || zetaIdx >= alphaIdx || alphaIdx >= visIdx {
 		t.Fatalf("expected exact source JSON field order (ZetaName -> AlphaDesc -> Visibility), got:\n%s", structBlock)
 	}
 
@@ -163,6 +164,7 @@ import (
 )
 
 func TestComponentRefRoundTrip(t *testing.T) {
+	t.Parallel()
 	// Verify struct field order via reflection matches JSON declaration order
 	rt := reflect.TypeFor[RepoInput]()
 	if rt.NumField() != 3 || rt.Field(0).Name != "ZetaName" || rt.Field(1).Name != "AlphaDesc" || rt.Field(2).Name != "Visibility" {

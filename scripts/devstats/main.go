@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -57,6 +56,8 @@ func run(args []string) int {
 		return runBench(args[1:])
 	case "all":
 		return runAll(args[1:])
+	case "pre-commit":
+		return runPreCommit(args[1:])
 	case "-h", "--help", "help":
 		usage()
 		return 0
@@ -108,15 +109,12 @@ func runAll(args []string) int {
 }
 
 func readModulePrefix() string {
-	f, err := os.Open("go.mod")
+	raw, err := os.ReadFile("go.mod")
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if rest, ok := strings.CutPrefix(line, "module "); ok {
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
 			return strings.TrimSpace(rest) + "/"
 		}
 	}
@@ -125,8 +123,9 @@ func readModulePrefix() string {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  go run ./scripts/devstats loc   [-tests=false] [-warn-loc=450] [-top=20] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]
-  go run ./scripts/devstats cover [-profile=file] [-by=file|pkg|func] [-warn-cover=80] [-min-total=0] [-top=25] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]
-  go run ./scripts/devstats bench [-in=file|-] [-pkgs=...] [-sort=ns|bytes|allocs] [-top=30] [-out=table|log|json] [-level=info] [-color=auto]
-  go run ./scripts/devstats all   [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]`)
+  go run ./scripts/devstats loc        [-tests=false] [-warn-loc=450] [-top=20] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]
+  go run ./scripts/devstats cover      [-profile=file] [-by=file|pkg|func] [-warn-cover=80] [-min-total=0] [-top=25] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]
+  go run ./scripts/devstats bench      [-in=file|-] [-pkgs=...] [-sort=ns|bytes|allocs] [-top=30] [-out=table|log|json] [-level=info] [-color=auto]
+  go run ./scripts/devstats all        [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|log|json] [-level=info] [-color=auto] [-fail-on-warn]
+  go run ./scripts/devstats pre-commit [-install] [-all] [-fix] [-warn-loc=450] [-vet=true] [-lint=auto|always|never] [-test=false]`)
 }

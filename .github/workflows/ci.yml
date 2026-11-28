@@ -7,7 +7,7 @@ on:
   workflow_call:
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -17,8 +17,26 @@ jobs:
           go-version-file: "go.mod"
           cache: false
 
-      - name: Vet compiler packages
-        run: go vet ./...
+      - name: Run Go pre-commit checks (gofmt, zero-dep, LOC, vet)
+        run: go run ./scripts/devstats pre-commit -all -lint=never -color=never
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+          cache: false
 
       - name: Enforce 450 LOC ceiling (devstats)
         run: |
@@ -64,7 +82,7 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/apic
 
       - name: Upload Linux CI binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: apic-linux-amd64
           path: bin/apic

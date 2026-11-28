@@ -12,6 +12,7 @@ import (
 )
 
 func TestStreamingZeroReflectMultipart(t *testing.T) {
+	t.Parallel()
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
 		Info:    openapi.Info{Title: "Upload API", Version: "1.0.0"},
@@ -136,6 +137,7 @@ import (
 )
 
 func TestStreamedDirectAndNestedMultipart(t *testing.T) {
+	t.Parallel()
 	srv := uploads.NewServer().UploadBundle(func(_ context.Context, req uploads.UploadBundleRequest) (uploads.UploadBundleResponse, error) {
 		var total int64
 		if req.Primary.InputFile != nil && req.Primary.InputFile.Reader != nil {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRESTWireFormCookiesExplodeQueryStringTimeAndRespHeadersE2E(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
 		"info": { "title": "REST Wire Completeness", "version": "1.0.0" },
@@ -148,6 +149,7 @@ import (
 )
 
 func TestRESTWireRoundTrip(t *testing.T) {
+	t.Parallel()
 	var seenCT string
 	var seenRawQuery string
 

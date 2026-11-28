@@ -11,6 +11,7 @@ import (
 )
 
 func TestFormatsByteDateUUIDTextPlainAndDefaultsE2E(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
 		"info": { "title": "Formats & Text API", "version": "1.0.0" },
@@ -145,6 +146,7 @@ import (
 )
 
 func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
+	t.Parallel()
 	var seenNoteCT string
 
 	born := Date{Time: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}

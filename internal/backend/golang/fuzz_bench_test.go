@@ -258,6 +258,7 @@ func FuzzGenerate(f *testing.F) {
 }
 
 func TestGenerateDeterminism(t *testing.T) {
+	t.Parallel()
 	doc, err := openapi.ParseAndUpgrade(syntheticGenSpec(24), openapi.UpgradeOptions{})
 	if err != nil {
 		t.Fatalf("ParseAndUpgrade: %v", err)

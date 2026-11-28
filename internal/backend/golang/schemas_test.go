@@ -14,6 +14,7 @@ import (
 )
 
 func TestZeroVendorLeakInBackend(t *testing.T) {
+	t.Parallel()
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") {
 			return err
@@ -33,6 +34,7 @@ func TestZeroVendorLeakInBackend(t *testing.T) {
 }
 
 func TestOpenAPI31SchemasEnumsMapsAllOfAnyOf(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.1.0",
 		"info": { "title": "Schema31 API", "version": "1.0.0" },
@@ -144,6 +146,7 @@ import (
 )
 
 func TestRoundTrip(t *testing.T) {
+	t.Parallel()
 	srv := schema31.NewServer().
 		CreateItem(func(_ context.Context, req schema31.CreateItemRequest) (schema31.CreateItemResponse, error) {
 			if req.ID != "1" || req.Nickname != nil || req.Status != schema31.ItemStatusPending || req.Labels["env"] != "prod" {

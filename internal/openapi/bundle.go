@@ -245,8 +245,8 @@ func (b *refBundler) walkNode(v any, loc docLocation, inSchema bool, inlineStack
 		}
 		for _, k := range sortedAnyMapKeys(node) {
 			child := node[k]
-			switch {
-			case k == "properties" || k == jsonDefsKey:
+			switch k {
+			case "properties", jsonDefsKey:
 				if pm, ok := child.(map[string]any); ok {
 					for _, pk := range sortedAnyMapKeys(pm) {
 						nv, err := b.walkNode(pm[pk], loc, true, inlineStack, depth+1)
@@ -257,16 +257,14 @@ func (b *refBundler) walkNode(v any, loc docLocation, inSchema bool, inlineStack
 					}
 					continue
 				}
-			case k == "schema" || k == "itemSchema" || k == "items" || k == "additionalProperties" ||
-				k == "allOf" || k == "oneOf" || k == "anyOf" || k == "not":
+			case "schema", "itemSchema", "items", "additionalProperties", "allOf", "oneOf", "anyOf", "not":
 				nv, err := b.walkNode(child, loc, true, inlineStack, depth+1)
 				if err != nil {
 					return nil, err
 				}
 				node[k] = nv
 				continue
-			case k == "paths" || k == "webhooks" || k == "parameters" || k == "requestBody" ||
-				k == "responses" || k == "headers" || k == "content":
+			case "paths", "webhooks", "parameters", "requestBody", "responses", "headers", "content":
 				nv, err := b.walkNode(child, loc, false, inlineStack, depth+1)
 				if err != nil {
 					return nil, err

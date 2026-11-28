@@ -13,6 +13,7 @@ import (
 )
 
 func TestSecuritySchemesClientTransportsAndServerAuth(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.1.0",
 		"info": { "title": "Auth API", "version": "1.0.0" },
@@ -125,6 +126,7 @@ import (
 type principalKey struct{}
 
 func TestSecuritySchemesRoundTrip(t *testing.T) {
+	t.Parallel()
 	srv := authapi.NewServer().
 		Auth(func(ctx context.Context, c authapi.AuthCredentials) (context.Context, error) {
 			switch {

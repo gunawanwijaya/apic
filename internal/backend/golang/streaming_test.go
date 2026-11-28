@@ -11,6 +11,7 @@ import (
 )
 
 func TestStreamingSSENDJSONAndBinaryDownload(t *testing.T) {
+	t.Parallel()
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
 		Info:    openapi.Info{Title: "Stream API", Version: "1.0.0"},
@@ -124,6 +125,7 @@ import (
 )
 
 func TestSSENDJSONAndBinary(t *testing.T) {
+	t.Parallel()
 	srv := streamapi.NewServer().
 		StreamSSE(func(_ context.Context, req streamapi.StreamSSERequest) iter.Seq2[streamapi.StreamSSEResponse, error] {
 			return func(yield func(streamapi.StreamSSEResponse, error) bool) {

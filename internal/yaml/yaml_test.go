@@ -102,7 +102,7 @@ func TestYAMLToJSONOpenAPIFeatures(t *testing.T) {
 	idIdx := bytes.Index(js, []byte(`"id":`))
 	priceIdx := bytes.Index(js, []byte(`"price":`))
 	activeIdx := bytes.Index(js, []byte(`"active":`))
-	if !(idIdx > 0 && idIdx < priceIdx && priceIdx < activeIdx) {
+	if idIdx <= 0 || idIdx >= priceIdx || priceIdx >= activeIdx {
 		t.Fatalf("expected property order id < price < active in JSON:\n%s", js)
 	}
 }

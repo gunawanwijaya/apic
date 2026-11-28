@@ -11,6 +11,7 @@ import (
 )
 
 func TestOpenAPI32QueryJSONSeqAdditionalOpsAndDefaultMappingE2E(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
 		"$self": "https://api.example.com/openapi.json",
@@ -139,6 +140,7 @@ import (
 )
 
 func TestRoundTrip32(t *testing.T) {
+	t.Parallel()
 	purged := ""
 	srv := NewServer().
 		QueryEvents(func(ctx context.Context, req QueryEventsRequest) iter.Seq2[QueryEventsResponse, error] {

@@ -79,7 +79,7 @@ func runCover(args []string) int {
 			log.Error("create temp dir failed", slog.Any("err", err))
 			return 1
 		}
-		defer os.RemoveAll(tmpDir)
+		defer func() { _ = os.RemoveAll(tmpDir) }()
 		profPath = filepath.Join(tmpDir, "coverage.out")
 
 		pkgList := strings.Fields(*pkgs)

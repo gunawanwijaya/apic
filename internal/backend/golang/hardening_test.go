@@ -12,6 +12,7 @@ import (
 )
 
 func TestHardenedOpenAPI31BooleanSchemasNullableRefsEnumParamsAndFileMaps(t *testing.T) {
+	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.1.0",
 		"info": { "title": "Hardened API", "version": "1.0.0" },
@@ -177,6 +178,7 @@ import (
 )
 
 func TestHardenedEndToEnd(t *testing.T) {
+	t.Parallel()
 	// 1. Required nullable fields marshal explicit "null" on wire
 	rawRec, err := json.Marshal(hardened.Record{Nickname: nil, Owner: nil})
 	if err != nil {
