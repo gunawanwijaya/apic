@@ -79,7 +79,7 @@ You can run the exact same Unix pipeline directly in your own repo—add `-metho
 
 ```bash
 # Generate a tree-shaken GitHub client for a single endpoint
-curl -fsSL [https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.yaml](https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.yaml) \
+curl -fsSL https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.yaml \
   | go run ./cmd/apic convert -to openapi@3.2 \
   | go run ./cmd/apic generate -pkg github -components client -methods repos/get -out /tmp/github_repos_gen.go
 ```
