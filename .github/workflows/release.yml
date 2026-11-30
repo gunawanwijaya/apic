@@ -139,7 +139,11 @@ jobs:
             } | gh release edit "${VERSION}" --notes-file -
           fi
 
-      - name: Warm Go Module Proxy & Index GoDoc (pkg.go.dev)
+      - name: Warm Go Module Proxy
+        env:
+          VERSION: ${{ github.ref_name }}
+          PROXY_HOST: proxy.golang.org
+          GH_HOST_MOD: github.com
+          GOTOOLCHAIN: local
         run: |
           GOPROXY="https://${PROXY_HOST}" go list -m "${GH_HOST_MOD}/${GITHUB_REPOSITORY}@${VERSION}"
-          curl -fsSL -X POST "https://${PKGGODEV_HOST}/fetch/${GH_HOST_MOD}/${GITHUB_REPOSITORY}@${VERSION}"
