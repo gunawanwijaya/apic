@@ -63,6 +63,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ inputs.tag || github.ref_name }}
+      PROXY_HOST: proxy.golang.org
+      PKGGODEV_HOST: pkg.go.dev
+      GH_HOST_MOD: github.com
     steps:
       - uses: actions/checkout@v6
         with:
@@ -111,8 +114,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          notes_footer=$(printf '\n\n## Install / Upgrade (Go 1.26+)\n\n```bash\ngo get -tool github.com/%s/cmd/apic@%s\n# or global binary:\ngo install github.com/%s/cmd/apic@%s\n```\n' \
-            "${GITHUB_REPOSITORY}" "${VERSION}" "${GITHUB_REPOSITORY}" "${VERSION}")
+          notes_footer=$(printf '\n\n## Install / Upgrade (Go 1.26+)\n\n```bash\ngo get -tool %s/%s/cmd/apic@%s\n# or global binary:\ngo install %s/%s/cmd/apic@%s\n```\n' \
+            "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}" \
+            "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}")
 
           if gh release view "${VERSION}" >/dev/null 2>&1; then
             gh release upload "${VERSION}" dist/* --clobber
@@ -127,5 +131,5 @@ jobs:
 
       - name: Warm Go Module Proxy & Index GoDoc (pkg.go.dev)
         run: |
-          GOPROXY=[https://proxy.golang.org](https://proxy.golang.org) go list -m "[github.com/$](https://github.com/$){GITHUB_REPOSITORY}@${VERSION}"
-          curl -fsSL -X POST "[https://pkg.go.dev/fetch/github.com/$](https://pkg.go.dev/fetch/github.com/$){GITHUB_REPOSITORY}@${VERSION}"
+          GOPROXY="https://${PROXY_HOST}" go list -m "${GH_HOST_MOD}/${GITHUB_REPOSITORY}@${VERSION}"
+          curl -fsSL -X POST "https://${PKGGODEV_HOST}/fetch/${GH_HOST_MOD}/${GITHUB_REPOSITORY}@${VERSION}"

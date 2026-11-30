@@ -1,7 +1,6 @@
 # apic — Zero-Dependency OpenAPI & Go SDK Compiler
 
 [![CI](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/gunawanwijaya/apic.svg)](https://pkg.go.dev/github.com/gunawanwijaya/apic)
 [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
