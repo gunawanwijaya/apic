@@ -74,11 +74,11 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 		switch tag {
 {{- range $u.DiscriminatorCases }}
 		case {{ printf "%q" .Tag }}:
-			return &{{ .TypeName }}{}
+			return new({{ .TypeName }})
 {{- end }}
 		default:
 {{- if $u.DefaultVariant }}
-			return &{{ $u.DefaultVariant }}{}
+			return new({{ $u.DefaultVariant }})
 {{- else }}
 			return nil
 {{- end }}
@@ -118,7 +118,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{- else if $u.OverlapCases }}
 	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
 {{- range $u.OverlapCases }}
-		{func() any { return &{{ .TypeName }}{} }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
+		{func() any { return new({{ .TypeName }}) }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
 {{- end }}
 	})
 {{- end }}

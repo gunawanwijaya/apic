@@ -5,6 +5,8 @@ import (
 	"embed"
 	"fmt"
 	"go/format"
+	"strconv"
+	"strings"
 	"text/template"
 
 	"github.com/gunawanwijaya/apic/internal/openapi"
@@ -107,8 +109,8 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		inlineUnions = append(inlineUnions, *iu)
 	}
 
-	hasFileType := false
-	if filteredDoc.Components != nil {
+	hasFileType := e.usesFileType || hasUpload
+	if !hasFileType && filteredDoc.Components != nil {
 		for _, s := range filteredDoc.Components.Schemas {
 			if s != nil && s.XKind == "file" {
 				hasFileType = true
@@ -230,9 +232,37 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 
 	formatted, err := format.Source(raw.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("gofmt generated source: %w\n--- raw source ---\n%s", err, raw.String())
+		return nil, fmt.Errorf("gofmt generated source: %w\n--- raw source ---\n%s", err, formatSourceSnippet(raw.String(), err, 100))
 	}
 	return formatted, nil
+}
+
+func formatSourceSnippet(src string, err error, maxLines int) string {
+	lines := strings.Split(src, "\n")
+	start, end := 0, min(len(lines), maxLines)
+	if err != nil {
+		if lineStr, _, ok := strings.Cut(err.Error(), ":"); ok {
+			if errLine, convErr := strconv.Atoi(strings.TrimSpace(lineStr)); convErr == nil && errLine >= 1 && errLine <= len(lines) {
+				half := maxLines / 2
+				start = max(0, errLine-1-half)
+				end = min(len(lines), start+maxLines)
+				if end-start < maxLines {
+					start = max(0, end-maxLines)
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	if start > 0 {
+		fmt.Fprintf(&b, "... (%d lines omitted)\n", start)
+	}
+	for i := start; i < end; i++ {
+		fmt.Fprintf(&b, "%6d | %s\n", i+1, lines[i])
+	}
+	if end < len(lines) {
+		fmt.Fprintf(&b, "... (%d lines omitted)\n", len(lines)-end)
+	}
+	return b.String()
 }
 
 func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, hasPrim, hasDisc, hasOverlap bool) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 type yamlKind uint8
@@ -142,6 +141,9 @@ func parsePlainScalar(raw string, line int) (*yamlNode, error) {
 	if iv, ok := parseYAMLInt(s); ok {
 		return &yamlNode{Kind: yamlInt, Int: iv}, nil
 	}
+	if bigNum, ok := parseYAMLBigIntLiteral(s); ok {
+		return &yamlNode{Kind: yamlFloat, Float: bigNum}, nil
+	}
 	if flt, ok := parseYAMLFloat(s); ok {
 		return &yamlNode{Kind: yamlFloat, Float: flt}, nil
 	}
@@ -173,7 +175,6 @@ func parseYAMLInt(s string) (int64, bool) {
 	if body == "" {
 		return 0, false
 	}
-	// Preserve leading-zero strings like "0123" as strings (except "0").
 	if len(body) > 1 && body[0] == '0' {
 		return 0, false
 	}
@@ -184,6 +185,29 @@ func parseYAMLInt(s string) (int64, bool) {
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
 	return v, err == nil
+}
+
+func parseYAMLBigIntLiteral(s string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	neg := s[0] == '-'
+	body := s
+	if body[0] == '+' || body[0] == '-' {
+		body = body[1:]
+	}
+	if body == "" || (len(body) > 1 && body[0] == '0') {
+		return "", false
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] < '0' || body[i] > '9' {
+			return "", false
+		}
+	}
+	if neg {
+		return "-" + body, true
+	}
+	return body, true
 }
 
 func parseYAMLFloat(s string) (string, bool) {
@@ -214,7 +238,6 @@ func parseYAMLFloat(s string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	// Normalize valid YAML floats like "+1.5" or ".5" into strict JSON numbers.
 	norm := strconv.FormatFloat(fv, 'g', -1, 64)
 	if norm == "NaN" || strings.Contains(norm, "Inf") {
 		return "", false
@@ -223,113 +246,6 @@ func parseYAMLFloat(s string) (string, bool) {
 		return "-0", true
 	}
 	return norm, true
-}
-
-func parseDoubleQuoted(s string, line int) (string, int, error) {
-	if len(s) == 0 || s[0] != '"' {
-		return "", 0, fmt.Errorf("yaml line %d: expected '\"'", line)
-	}
-	var out strings.Builder
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if c == '"' {
-			return out.String(), i + 1, nil
-		}
-		if c != '\\' {
-			out.WriteByte(c)
-			continue
-		}
-		i++
-		if i >= len(s) {
-			return "", 0, fmt.Errorf("yaml line %d: unterminated escape sequence in double-quoted string", line)
-		}
-		switch s[i] {
-		case '"':
-			out.WriteByte('"')
-		case '\\':
-			out.WriteByte('\\')
-		case '/':
-			out.WriteByte('/')
-		case '0':
-			out.WriteByte(0)
-		case 'a':
-			out.WriteByte('\a')
-		case 'b':
-			out.WriteByte('\b')
-		case 't', '\t':
-			out.WriteByte('\t')
-		case 'n':
-			out.WriteByte('\n')
-		case 'v':
-			out.WriteByte('\v')
-		case 'f':
-			out.WriteByte('\f')
-		case 'r':
-			out.WriteByte('\r')
-		case 'e':
-			out.WriteByte(0x1b)
-		case ' ':
-			out.WriteByte(' ')
-		case 'x':
-			r, next, err := parseHexRune(s, i+1, 2, line)
-			if err != nil {
-				return "", 0, err
-			}
-			out.WriteRune(r)
-			i = next - 1
-		case 'u':
-			r, next, err := parseHexRune(s, i+1, 4, line)
-			if err != nil {
-				return "", 0, err
-			}
-			out.WriteRune(r)
-			i = next - 1
-		case 'U':
-			r, next, err := parseHexRune(s, i+1, 8, line)
-			if err != nil {
-				return "", 0, err
-			}
-			out.WriteRune(r)
-			i = next - 1
-		default:
-			return "", 0, fmt.Errorf("yaml line %d: invalid escape '\\%c' in double-quoted string", line, s[i])
-		}
-	}
-	return "", 0, fmt.Errorf("yaml line %d: unterminated double-quoted string", line)
-}
-
-func parseHexRune(s string, start, width, line int) (rune, int, error) {
-	if start+width > len(s) {
-		return 0, 0, fmt.Errorf("yaml line %d: truncated hex escape", line)
-	}
-	v, err := strconv.ParseUint(s[start:start+width], 16, 32)
-	if err != nil || v > utf8.MaxRune {
-		return 0, 0, fmt.Errorf("yaml line %d: invalid unicode escape %q", line, s[start:start+width])
-	}
-	r := rune(v)
-	if !utf8.ValidRune(r) {
-		return 0, 0, fmt.Errorf("yaml line %d: invalid unicode escape %q", line, s[start:start+width])
-	}
-	return r, start + width, nil
-}
-
-func parseSingleQuoted(s string, line int) (string, int, error) {
-	if len(s) == 0 || s[0] != '\'' {
-		return "", 0, fmt.Errorf("yaml line %d: expected \"'\"", line)
-	}
-	var out strings.Builder
-	for i := 1; i < len(s); i++ {
-		if s[i] == '\'' {
-			if i+1 < len(s) && s[i+1] == '\'' {
-				out.WriteByte('\'')
-				i++
-				continue
-			}
-			return out.String(), i + 1, nil
-		}
-		out.WriteByte(s[i])
-	}
-	return "", 0, fmt.Errorf("yaml line %d: unterminated single-quoted string", line)
 }
 
 func parseBlockScalarHeader(s string, line int) (style byte, chomp byte, explicitIndent int, ok bool, err error) {
@@ -392,7 +308,6 @@ func foldBlockScalar(style, chomp byte, lines []string) string {
 			out.WriteString(ln)
 		}
 	} else {
-		// Folded style ('>')
 		for i, ln := range lines {
 			if i == 0 {
 				out.WriteString(ln)

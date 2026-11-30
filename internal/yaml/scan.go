@@ -15,6 +15,7 @@ type yamlLine struct {
 func scanYAMLLines(src string) []yamlLine {
 	src = strings.ReplaceAll(src, "\r\n", "\n")
 	src = strings.ReplaceAll(src, "\r", "\n")
+	src = strings.TrimSuffix(src, "\n")
 	rawLines := strings.Split(src, "\n")
 	out := make([]yamlLine, len(rawLines))
 	for i, raw := range rawLines {
@@ -36,6 +37,18 @@ func scanYAMLLines(src string) []yamlLine {
 		}
 	}
 	return out
+}
+
+func canOpenQuote(s string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch s[i-1] {
+	case ' ', '\t', '[', '{', ',', ':':
+		return true
+	default:
+		return false
+	}
 }
 
 func stripLineComment(s string) string {
@@ -65,9 +78,13 @@ func stripLineComment(s string) string {
 		}
 		switch c {
 		case '\'':
-			inSingle = true
+			if canOpenQuote(s, i) {
+				inSingle = true
+			}
 		case '"':
-			inDouble = true
+			if canOpenQuote(s, i) {
+				inDouble = true
+			}
 		case '#':
 			if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' {
 				return s[:i]
@@ -115,7 +132,7 @@ func (p *yamlParser) collectPlainContinuations(first string, parentIndent int) s
 			p.pos++
 			continue
 		}
-		if ln.indent <= parentIndent || isDocStart(ln) || isDocEnd(ln) || isSeqItem(ln.text) {
+		if ln.indent <= parentIndent || isDocStart(ln) || isDocEnd(ln) {
 			break
 		}
 		if _, _, isKV := splitMappingKV(ln.text); isKV {

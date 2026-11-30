@@ -1,8 +1,10 @@
 package openapi
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path"
@@ -10,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/gunawanwijaya/apic/internal/yaml"
@@ -41,8 +44,8 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 		return curr, ptr, nil
 	}
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-		if !b.allowRemote {
-			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (enable AllowRemote / -allow-remote)", ref)
+		if b.remoteFetcher == nil {
+			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (pass -remote-tool ./ref.sh)", ref)
 		}
 		return docLocation{external: true, isRemote: true, uri: target}, ptr, nil
 	}
@@ -62,8 +65,8 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 		if resolved.Scheme != "http" && resolved.Scheme != "https" {
 			return docLocation{}, "", fmt.Errorf("unsupported resolved scheme in $ref %q", ref)
 		}
-		if !b.allowRemote {
-			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (enable AllowRemote / -allow-remote)", resolved.String())
+		if b.remoteFetcher == nil {
+			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (pass -remote-tool ./ref.sh)", resolved.String())
 		}
 		return docLocation{external: true, isRemote: true, uri: resolved.String()}, ptr, nil
 	}
@@ -93,17 +96,9 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 	var raw []byte
 	var err error
 	if loc.isRemote {
-		resp, reqErr := b.httpClient.Get(loc.uri)
-		if reqErr != nil {
-			return nil, fmt.Errorf("fetch external $ref %q: %w", loc.uri, reqErr)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("fetch external $ref %q: HTTP %d", loc.uri, resp.StatusCode)
-		}
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxBundleFileSize+1))
+		raw, err = b.loadRemoteBytes(loc.uri)
 		if err != nil {
-			return nil, fmt.Errorf("read external $ref %q: %w", loc.uri, err)
+			return nil, err
 		}
 	} else {
 		raw, err = os.ReadFile(loc.filePath)
@@ -125,6 +120,38 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 	}
 	b.docs[key] = parsed
 	return parsed, nil
+}
+
+func (b *refBundler) loadRemoteBytes(rawURL string) ([]byte, error) {
+	var cachePath string
+	if b.cacheDir != "" {
+		sum := sha256.Sum256([]byte(rawURL))
+		cachePath = filepath.Join(b.cacheDir, hex.EncodeToString(sum[:])+".body")
+		if !b.refreshCache {
+			if cached, err := os.ReadFile(cachePath); err == nil {
+				return cached, nil
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := b.remoteFetcher(ctx, rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("fetch external $ref %q: %w", rawURL, err)
+	}
+	if len(raw) > maxBundleFileSize {
+		return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", rawURL, maxBundleFileSize)
+	}
+	if cachePath != "" {
+		if err := os.MkdirAll(b.cacheDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create ref cache dir %q: %w", b.cacheDir, err)
+		}
+		if err := os.WriteFile(cachePath, raw, 0o600); err != nil {
+			return nil, fmt.Errorf("write ref cache %q: %w", cachePath, err)
+		}
+	}
+	return raw, nil
 }
 
 func (b *refBundler) loadPointer(loc docLocation, ptr string) (any, error) {

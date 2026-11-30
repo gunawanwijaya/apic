@@ -18,7 +18,7 @@ jobs:
           cache: false
 
       - name: Run Go pre-commit checks (gofmt, zero-dep, LOC, vet)
-        run: go run ./scripts/devstats pre-commit -all -lint=never -color=never
+        run: go run ./cmd/rig check -all -lint=never -color=never
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
@@ -38,23 +38,26 @@ jobs:
           go-version-file: "go.mod"
           cache: false
 
-      - name: Enforce 450 LOC ceiling (devstats)
+      - name: Enforce 450 LOC ceiling
         run: |
           {
             echo "### LOC Leaderboard"
             echo '```text'
-            go run ./scripts/devstats loc -tests=false -warn-loc=450 -fail-on-warn -color=never
+            go run ./cmd/rig loc -tests=false -warn-loc=450 -fail-on-warn -color=never
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Run race tests & coverage gate (devstats)
+      - name: Run race tests & coverage gate
         run: |
           {
             echo "### Coverage Leaderboard"
             echo '```text'
-            go run ./scripts/devstats cover -by=file -count=1 -tick=5s -warn-cover=80 -min-total=85 -fail-on-warn -color=never
+            go run ./cmd/rig cover -by=file -pkgs="./cmd/apic/... ./cmd/rig/... ./internal/..." -count=1 -tick=5s -warn-cover=80 -min-total=85 -fail-on-warn -color=never
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run all package race tests (including cmd/hew)
+        run: go test -race -count=1 ./...
 
       - name: Run short fuzz smoke checks
         run: |
@@ -71,9 +74,10 @@ jobs:
           make build
           ./bin/apic version
           tmp=$(mktemp -d)
-          ./bin/apic upgrade -in examples/rest-openapi/openapi.json -out "$tmp/openapi.json"
-          ./bin/apic gen -in "$tmp/openapi.json" -out "$tmp/sdk_gen.go" -pkg smoke
-          ./bin/apic diff -fail-on-breaking examples/rest-openapi/openapi.json "$tmp/openapi.json"
+          ./bin/apic convert -to openapi@3.2 -in examples/rest-openapi/openapi.json -out "$tmp/openapi.json"
+          ./bin/apic generate -in "$tmp/openapi.json" -out "$tmp/sdk_gen.go" -pkg smoke
+          ./bin/apic convert -to openapi@3.2 < examples/rest-openapi/openapi.json | ./bin/apic generate -pkg smoke > "$tmp/piped_gen.go"
+          cmp -s "$tmp/sdk_gen.go" "$tmp/piped_gen.go"
           rm -rf "$tmp"
 
       - name: Verify cross-platform compilation (macOS & Windows)

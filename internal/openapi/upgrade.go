@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -17,8 +18,38 @@ type UpgradeOptions struct {
 	BaseDir string
 	// BaseURL is an optional base URL used to resolve relative external $ref links when loaded remotely.
 	BaseURL string
-	// AllowRemote enables fetching http:// and https:// external $ref documents.
-	AllowRemote bool
+	// RemoteFetcher resolves http:// and https:// external $ref documents when non-nil.
+	RemoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+	// CacheDir optionally caches fetched remote $ref bodies by URL SHA-256 on disk.
+	CacheDir string
+	// RefreshCache bypasses cached remote $ref bodies and overwrites them on fetch.
+	RefreshCache bool
+}
+
+// ParseStrict32 validates that raw is already an OpenAPI 3.2.x specification, bundles any
+// external $ref documents, and resolves internal components.
+func ParseStrict32(raw []byte, opts UpgradeOptions) (*Document, error) {
+	jsonBytes, err := yaml.ToJSON(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode spec: %w", err)
+	}
+	var hdr struct {
+		Swagger string `json:"swagger"`
+		OpenAPI string `json:"openapi"`
+	}
+	if err := json.Unmarshal(jsonBytes, &hdr); err != nil {
+		return nil, fmt.Errorf("decode spec header: %w", err)
+	}
+	switch {
+	case strings.TrimSpace(hdr.Swagger) != "":
+		return nil, fmt.Errorf("input is Swagger %s; apic generate requires OpenAPI 3.2.x (run 'apic convert -to openapi@3.2' first)", strings.TrimSpace(hdr.Swagger))
+	case strings.TrimSpace(hdr.OpenAPI) == "":
+		return nil, fmt.Errorf("missing 'openapi' version field")
+	case !strings.HasPrefix(strings.TrimSpace(hdr.OpenAPI), "3.2"):
+		return nil, fmt.Errorf("input is OpenAPI %s; apic generate requires OpenAPI 3.2.x (run 'apic convert -to openapi@3.2' first)", strings.TrimSpace(hdr.OpenAPI))
+	}
+	opts.Target = "3.2"
+	return ParseAndUpgrade(raw, opts)
 }
 
 // ParseAndUpgrade upgrades any Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x JSON or YAML payload
@@ -127,9 +158,6 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
-// decodePreservingPropertyOrder parses arbitrary JSON while recording exact source
-// key declaration order for schema `properties` maps into `x-apic-property-order`
-// before Go map marshaling sorts keys alphabetically.
 func decodePreservingPropertyOrder(raw []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

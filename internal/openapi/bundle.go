@@ -1,11 +1,10 @@
 package openapi
 
 import (
+	"context"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const (
@@ -15,14 +14,15 @@ const (
 )
 
 type refBundler struct {
-	root        map[string]any
-	isSwagger2  bool
-	allowRemote bool
-	httpClient  *http.Client
-	docs        map[string]any
-	hoisted     map[string]string
-	usedNames   map[string]bool
-	rootLoc     docLocation
+	root          map[string]any
+	isSwagger2    bool
+	remoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+	cacheDir      string
+	refreshCache  bool
+	docs          map[string]any
+	hoisted       map[string]string
+	usedNames     map[string]bool
+	rootLoc       docLocation
 }
 
 func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
@@ -31,13 +31,14 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 	}
 
 	b := &refBundler{
-		root:        root,
-		isSwagger2:  strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
-		allowRemote: opts.AllowRemote,
-		httpClient:  &http.Client{Timeout: 15 * time.Second},
-		docs:        make(map[string]any),
-		hoisted:     make(map[string]string),
-		usedNames:   make(map[string]bool),
+		root:          root,
+		isSwagger2:    strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
+		remoteFetcher: opts.RemoteFetcher,
+		cacheDir:      strings.TrimSpace(opts.CacheDir),
+		refreshCache:  opts.RefreshCache,
+		docs:          make(map[string]any),
+		hoisted:       make(map[string]string),
+		usedNames:     make(map[string]bool),
 	}
 
 	if opts.BaseURL != "" {
@@ -52,8 +53,6 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 
 	b.seedExistingSchemaNames()
 
-	// Process top-level named schema entries first so external schemas mounted directly
-	// at components.schemas.<Name> (or definitions.<Name>) keep their exact name.
 	if err := b.bundleTopLevelSchemas(); err != nil {
 		return err
 	}
@@ -150,7 +149,6 @@ func (b *refBundler) bundleTopLevelSchemas() error {
 	}
 	var pending []pendingTop
 
-	// Pass 1: claim canonical keys for all top-level mounted external refs first.
 	for _, name := range sortedAnyMapKeys(sc) {
 		m, ok := sc[name].(map[string]any)
 		if !ok {
@@ -178,7 +176,6 @@ func (b *refBundler) bundleTopLevelSchemas() error {
 		})
 	}
 
-	// Pass 2: load and recursively bundle each claimed top-level schema.
 	for _, p := range pending {
 		targetNode, err := b.loadPointer(p.targetLoc, p.ptr)
 		if err != nil {

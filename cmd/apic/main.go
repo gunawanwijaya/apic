@@ -1,58 +1,73 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/gunawanwijaya/apic/internal/backend/golang"
-	tgbot "github.com/gunawanwijaya/apic/internal/frontend/telegram/bot"
 	"github.com/gunawanwijaya/apic/internal/openapi"
+	"github.com/gunawanwijaya/apic/internal/termui"
+	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
-// buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.4.0".
+// buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.5.0".
 var buildVersion = ""
 
+const maxRemoteToolOutput = 32 << 20
+
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
 		writeUsage(stderr)
 		return 2
 	}
+	ui := termui.New(termui.Options{Writer: stderr})
+
+	handleErr := func(cmd string, err error) int {
+		var uErr usageError
+		if errors.As(err, &uErr) {
+			ui.Error(cmd+" usage error", slog.String("err", uErr.Error()))
+			writeUsage(stderr)
+			return 2
+		}
+		ui.Error(cmd+" failed", slog.Any("err", err))
+		return 1
+	}
+
 	switch args[0] {
-	case "spec":
-		if err := runSpec(args[1:], stdout); err != nil {
-			fmt.Fprintf(stderr, "apic spec: %v\n", err)
-			return 1
+	case "convert":
+		if err := runConvert(args[1:], stdin, stdout, ui); err != nil {
+			return handleErr("apic convert", err)
 		}
-	case "upgrade":
-		if err := runUpgrade(args[1:], stdout); err != nil {
-			fmt.Fprintf(stderr, "apic upgrade: %v\n", err)
-			return 1
-		}
-	case "gen":
-		if err := runGen(args[1:], stdout); err != nil {
-			fmt.Fprintf(stderr, "apic gen: %v\n", err)
-			return 1
-		}
-	case "diff":
-		if err := runDiff(args[1:], stdout); err != nil {
-			fmt.Fprintf(stderr, "apic diff: %v\n", err)
-			return 1
+	case "generate":
+		if err := runGenerate(args[1:], stdin, stdout, ui); err != nil {
+			return handleErr("apic generate", err)
 		}
 	case "version", "-v", "--version":
 		info, ok := debug.ReadBuildInfo()
 		fmt.Fprintln(stdout, formatVersion(info, ok))
+	case "-h", "--help", "help":
+		writeUsage(stderr)
 	default:
 		writeUsage(stderr)
 		return 2
@@ -60,110 +75,119 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runSpec(args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
+func runConvert(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI) error {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	format := fs.String("format", "telegram/bot", "Upstream spec format (telegram/bot)")
-	in := fs.String("in", "https://core.telegram.org/bots/api.md", "Upstream URL or local shard directory")
-	out := fs.String("out", "openapi.json", "Output OpenAPI JSON path")
-	target := fs.String("target", "3.2", "Target OpenAPI version (3.2 or 3.1)")
+	to := fs.String("to", "", "Required target protocol@version (e.g. openapi@3.2, openapi@3.1)")
+	in := fs.String("in", "", "Input spec path (omit or '-' for stdin)")
+	out := fs.String("out", "", "Output path (.json, .yaml, .yml; omit or '-' for stdout)")
+	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
+	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
+	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	switch *format {
-	case "telegram/bot", "telegram-bot":
-		bundle, err := tgbot.Load(context.Background(), *in)
-		if err != nil {
-			return err
-		}
-		doc, err := tgbot.Compile(bundle)
-		if err != nil {
-			return err
-		}
-		if err := openapi.ClampTarget(doc, *target); err != nil {
-			return err
-		}
-		raw, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			return err
-		}
-		raw = append(raw, '\n')
-		if dir := filepath.Dir(*out); dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return err
-			}
-		}
-		if err := os.WriteFile(*out, raw, 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "compiled OpenAPI %s (%s %s): %d schemas, %d methods -> %s\n",
-			doc.OpenAPI, doc.Info.Title, doc.Info.Version,
-			len(doc.Components.Schemas), len(doc.Paths), *out)
-		return nil
-	default:
-		return fmt.Errorf("unsupported -format %q", *format)
-	}
-}
-
-func runUpgrade(args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	in := fs.String("in", "swagger.json", "Input Swagger 2.0 or OpenAPI 3.x JSON/YAML path")
-	out := fs.String("out", "openapi.json", "Output OpenAPI JSON path")
-	target := fs.String("target", "3.2", "Target OpenAPI version (3.2 or 3.1)")
-	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	raw, err := os.ReadFile(*in)
+	proto, ver, err := parseTargetToken(*to)
 	if err != nil {
 		return err
 	}
+	if proto != "openapi" {
+		return fmt.Errorf("unsupported target protocol %q (supported: openapi)", proto)
+	}
+	wantYAML, err := resolveOutputYAML(*out, *in, nil)
+	if err != nil {
+		return err
+	}
+	fetcher, err := makeRemoteFetcher(*remoteTool)
+	if err != nil {
+		return err
+	}
+
+	raw, baseDir, err := readInput(*in, stdin)
+	if err != nil {
+		return err
+	}
+	if *out == "" || *out == "-" {
+		wantYAML, _ = resolveOutputYAML(*out, *in, raw)
+	}
+
+	start := time.Now()
 	upgraded, err := openapi.UpgradeBytes(raw, openapi.UpgradeOptions{
-		Target:      *target,
-		BaseDir:     filepath.Dir(*in),
-		AllowRemote: *allowRemote,
+		Target:        ver,
+		BaseDir:       baseDir,
+		RemoteFetcher: fetcher,
+		CacheDir:      *cacheDir,
+		RefreshCache:  *refresh,
 	})
 	if err != nil {
-		return fmt.Errorf("upgrade %s: %w", *in, err)
+		return fmt.Errorf("convert %s: %w", displayPath(*in, "stdin"), err)
 	}
-	if dir := filepath.Dir(*out); dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+
+	payload := upgraded
+	if wantYAML {
+		payload, err = yaml.FromJSON(upgraded)
+		if err != nil {
+			return fmt.Errorf("emit YAML: %w", err)
 		}
 	}
-	if err := os.WriteFile(*out, upgraded, 0o644); err != nil {
+
+	var hdr struct {
+		OpenAPI string `json:"openapi"`
+	}
+	_ = json.Unmarshal(upgraded, &hdr)
+	if err := writeOutput(*out, payload, stdout, func() {
+		ui.Info("converted spec",
+			slog.String("in", displayPath(*in, "stdin")),
+			slog.String("out", displayPath(*out, "stdout")),
+			slog.String("target", proto+"@"+hdr.OpenAPI),
+			slog.Int("bytes", len(payload)),
+			slog.String("elapsed", time.Since(start).Round(time.Millisecond).String()),
+		)
+	}); err != nil {
 		return err
 	}
-	var doc openapi.Document
-	_ = json.Unmarshal(upgraded, &doc)
-	fmt.Fprintf(w, "upgraded %s -> %s (OpenAPI %s)\n", *in, *out, doc.OpenAPI)
 	return nil
 }
 
-func runGen(args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
+func runGenerate(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI) error {
+	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	in := fs.String("in", "openapi.json", "Input Swagger 2.0 or OpenAPI 3.x JSON/YAML path")
-	out := fs.String("out", "apic_gen.go", "Output Go file path")
+	in := fs.String("in", "", "Input OpenAPI 3.2.x JSON/YAML path (omit or '-' for stdin)")
+	out := fs.String("out", "", "Output Go file path (omit or '-' for stdout)")
 	pkg := fs.String("pkg", "sdk", "Target Go package name")
 	components := fs.String("components", "", "Comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
-	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
+	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
+	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
+	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	doc, err := readSpec(*in, *allowRemote)
-	if err != nil {
 		return err
 	}
 
 	compMap, err := parseComponents(*components)
 	if err != nil {
 		return err
+	}
+	fetcher, err := makeRemoteFetcher(*remoteTool)
+	if err != nil {
+		return err
+	}
+
+	raw, baseDir, err := readInput(*in, stdin)
+	if err != nil {
+		return err
+	}
+
+	start := time.Now()
+	doc, err := openapi.ParseStrict32(raw, openapi.UpgradeOptions{
+		BaseDir:       baseDir,
+		RemoteFetcher: fetcher,
+		CacheDir:      *cacheDir,
+		RefreshCache:  *refresh,
+	})
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", displayPath(*in, "stdin"), err)
 	}
 
 	var methodList []string
@@ -179,72 +203,150 @@ func runGen(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if dir := filepath.Dir(*out); dir != "." {
+
+	return writeOutput(*out, code, stdout, func() {
+		ui.Info("generated Go SDK",
+			slog.String("out", displayPath(*out, "stdout")),
+			slog.String("pkg", *pkg),
+			slog.Int("bytes", len(code)),
+			slog.String("elapsed", time.Since(start).Round(time.Millisecond).String()),
+		)
+	})
+}
+
+func parseTargetToken(raw string) (proto, ver string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", usageError{msg: "missing required flag -to (e.g. -to openapi@3.2)"}
+	}
+	p, v, ok := strings.Cut(s, "@")
+	if !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(v) == "" {
+		return "", "", usageError{msg: fmt.Sprintf("invalid -to %q (expected <protocol>@<version>, e.g. openapi@3.2)", raw)}
+	}
+	return strings.ToLower(strings.TrimSpace(p)), strings.TrimSpace(v), nil
+}
+
+func resolveOutputYAML(outPath, inPath string, raw []byte) (bool, error) {
+	if outPath != "" && outPath != "-" {
+		switch strings.ToLower(filepath.Ext(outPath)) {
+		case ".json":
+			return false, nil
+		case ".yaml", ".yml":
+			return true, nil
+		default:
+			return false, fmt.Errorf("unsupported output extension %q in %q (expected .json, .yaml, .yml, or stdout)", filepath.Ext(outPath), outPath)
+		}
+	}
+	switch strings.ToLower(filepath.Ext(inPath)) {
+	case ".json":
+		return false, nil
+	case ".yaml", ".yml":
+		return true, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] != '{' {
+		return true, nil
+	}
+	return false, nil
+}
+
+func readInput(path string, stdin io.Reader) (raw []byte, baseDir string, err error) {
+	if path == "" || path == "-" {
+		raw, err = io.ReadAll(stdin)
+		if err != nil {
+			return nil, "", fmt.Errorf("read stdin: %w", err)
+		}
+		return raw, "", nil
+	}
+	// Open and stream-read once so process substitution paths like /dev/fd/63 work cleanly.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	raw, err = io.ReadAll(f)
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, safeBaseDir(path), nil
+}
+
+func safeBaseDir(path string) string {
+	cleaned := filepath.Clean(path)
+	if strings.HasPrefix(cleaned, "/dev/fd") || strings.HasPrefix(cleaned, "/proc/") {
+		return ""
+	}
+	return filepath.Dir(cleaned)
+}
+
+func writeOutput(outPath string, payload []byte, stdout io.Writer, onDone func()) error {
+	if outPath == "" || outPath == "-" {
+		if onDone != nil {
+			onDone()
+		}
+		_, err := stdout.Write(payload)
+		return err
+	}
+	if dir := filepath.Dir(outPath); dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(*out, code, 0o644); err != nil {
+	if err := os.WriteFile(outPath, payload, 0o600); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "generated %s (package %s, %d bytes)\n", *out, *pkg, len(code))
-	return nil
-}
-
-func runDiff(args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	asJSON := fs.Bool("json", false, "Emit machine-readable JSON diff report")
-	failOnBreaking := fs.Bool("fail-on-breaking", false, "Exit non-zero if any breaking change is detected")
-	allowRemote := fs.Bool("allow-remote", false, "Allow fetching http:// and https:// external $ref documents")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: apic diff [-json] [-fail-on-breaking] [-allow-remote] <old.(json|yaml)> <new.(json|yaml)>")
-	}
-
-	oldDoc, err := readSpec(fs.Arg(0), *allowRemote)
-	if err != nil {
-		return err
-	}
-	newDoc, err := readSpec(fs.Arg(1), *allowRemote)
-	if err != nil {
-		return err
-	}
-
-	rep := openapi.Diff(oldDoc, newDoc)
-	if *asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
-			return err
-		}
-	} else {
-		if _, err := io.WriteString(w, rep.String()); err != nil {
-			return err
-		}
-	}
-
-	if *failOnBreaking && rep.HasBreaking() {
-		return fmt.Errorf("detected %d breaking change(s)", rep.BreakingCount())
+	if onDone != nil {
+		onDone()
 	}
 	return nil
 }
 
-func readSpec(path string, allowRemote bool) (*openapi.Document, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+func makeRemoteFetcher(tool string) (func(ctx context.Context, rawURL string) ([]byte, error), error) {
+	t := strings.TrimSpace(tool)
+	if t == "" {
+		return nil, nil
 	}
-	doc, err := openapi.ParseAndUpgrade(raw, openapi.UpgradeOptions{
-		BaseDir:     filepath.Dir(path),
-		AllowRemote: allowRemote,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	if strings.EqualFold(t, "builtin") {
+		return nil, fmt.Errorf("-remote-tool builtin is not supported; pass an executable script such as -remote-tool ./examples/ref.sh")
 	}
-	return doc, nil
+	return func(ctx context.Context, rawURL string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, t, rawURL)
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &limitedBuffer{buf: &outBuf, limit: maxRemoteToolOutput + 1}
+		cmd.Stderr = &errBuf
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(errBuf.String())
+			if msg != "" {
+				return nil, fmt.Errorf("remote tool %q failed for %q: %w (%s)", t, rawURL, err, msg)
+			}
+			return nil, fmt.Errorf("remote tool %q failed for %q: %w", t, rawURL, err)
+		}
+		return outBuf.Bytes(), nil
+	}, nil
+}
+
+type limitedBuffer struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.limit - l.buf.Len()
+	if rem <= 0 {
+		return len(p), nil
+	}
+	if len(p) > rem {
+		_, _ = l.buf.Write(p[:rem])
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func displayPath(p, fallback string) string {
+	if p == "" || p == "-" {
+		return fallback
+	}
+	return p
 }
 
 func formatVersion(info *debug.BuildInfo, ok bool) string {
@@ -286,10 +388,8 @@ func formatVersion(info *debug.BuildInfo, ok bool) string {
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
-  apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json [-target 3.2|3.1]
-  apic upgrade -in <spec.json|yaml> -out openapi.json [-target 3.2|3.1] [-allow-remote]
-  apic gen     -in <spec.json|yaml> -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list] [-allow-remote]
-  apic diff    [-json] [-fail-on-breaking] [-allow-remote] <old.json|yaml> <new.json|yaml>
+  apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/ref.sh] [-cache-dir .apic-cache/refs] [-refresh]
+  apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/ref.sh]
   apic version`)
 }
 

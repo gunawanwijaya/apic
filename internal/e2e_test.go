@@ -8,109 +8,272 @@ import (
 	"testing"
 
 	"github.com/gunawanwijaya/apic/internal/backend/golang"
-	tgbot "github.com/gunawanwijaya/apic/internal/frontend/telegram/bot"
+	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
 func TestEndToEndGeneratedSDK(t *testing.T) {
-	bundle := &tgbot.Bundle{
-		Changelog: "#### November 22, 2026\n##### Bot API 10.5\n",
-		Types: map[string]string{
-			"inputfile": "# InputFile\nThis object represents the contents of a file to be uploaded.\n",
-			"user": `# User
-|Field|Type|Description|
-|-----------|
-|id|Integer|Unique identifier|
-|is_bot|Boolean|*True*, if bot|
-|first_name|String|First name|
-`,
-			"responseparameters": `# ResponseParameters
-|Field|Type|Description|
-|-----------|
-|migrate_to_chat_id|Integer|*Optional*. Chat migrated to|
-|retry_after|Integer|*Optional*. Seconds to wait|
-`,
-			"message": `# Message
-|Field|Type|Description|
-|-----------|
-|message_id|Integer|Unique message identifier|
-|text|String|*Optional*. Text|
-|reply_to_message|[Message](/bots/api/types/message.md)|*Optional*. Original message|
-`,
-			"chatmember": `# ChatMember
-- [ChatMemberOwner](/bots/api/types/chatmemberowner.md)
-- [ChatMemberLeft](/bots/api/types/chatmemberleft.md)
-`,
-			"chatmemberowner": `# ChatMemberOwner
-|Field|Type|Description|
-|-----------|
-|status|String|The member's status in the chat, always "creator"|
-|user|[User](/bots/api/types/user.md)|Information about the user|
-`,
-			"chatmemberleft": `# ChatMemberLeft
-|Field|Type|Description|
-|-----------|
-|status|String|The member's status in the chat, always "left"|
-|user|[User](/bots/api/types/user.md)|Information about the user|
-`,
-			"inputmedia": `# InputMedia
-- [InputMediaPhoto](/bots/api/types/inputmediaphoto.md)
-`,
-			"inputmediaphoto": `# InputMediaPhoto
-|Field|Type|Description|
-|-----------|
-|type|String|Type of the result, must be *photo*|
-|media|[InputFile](/bots/api/types/inputfile.md) or String|File to send|
-`,
-			"update": `# Update
-|Field|Type|Description|
-|-----------|
-|update_id|Integer|The update's unique identifier|
-|message|[Message](/bots/api/types/message.md)|*Optional*. New incoming message|
-`,
-		},
-		Methods: map[string]string{
-			"sendphoto": `# sendPhoto
-On success, the sent [Message](/bots/api/types/message.md) is returned.
-|Parameter|Type|Required|Description|
-|-----------|
-|chat_id|Integer or String|Yes|Target chat|
-|photo|[InputFile](/bots/api/types/inputfile.md) or String|Yes|Photo to send|
-|caption|String|Optional|Caption.\
-\
-Supports multiline table cells.|
-`,
-			"sendmediagroup": `# sendMediaGroup
-On success, an Array of [Message](/bots/api/types/message.md) is returned.
-|Parameter|Type|Required|Description|
-|-----------|
-|chat_id|Integer or String|Yes|Target chat|
-|media|Array of [InputMedia](/bots/api/types/inputmedia.md)|Yes|Album items|
-`,
-			"getchatmember": `# getChatMember
-Returns a [ChatMember](/bots/api/types/chatmember.md) object on success.
-|Parameter|Type|Required|Description|
-|-----------|
-|chat_id|Integer or String|Yes|Target chat|
-|user_id|Integer|Yes|Target user|
-`,
-			"getchatmembercount": `# getChatMemberCount
-Use this method to get the number of members in a chat. Returns Integer on success.
-|Parameter|Type|Required|Description|
-|-----------|
-|chat_id|Integer or String|Yes|Target chat|
-`,
-			"editmessagetext": `# editmessagetext
-On success, if the edited message is not an inline message, the edited [Message](/bots/api/types/message.md) is returned; otherwise, *True* is returned.
-|Parameter|Type|Required|Description|
-|-----------|
-|text|String|Yes|New text|
-`,
-		},
+	envelopeWrap := func(res *openapi.Schema) *openapi.Response {
+		return &openapi.Response{
+			Description: "ok",
+			Content: map[string]*openapi.MediaType{
+				"application/json": {
+					Schema: &openapi.Schema{
+						Type:     "object",
+						Required: []string{"ok"},
+						Properties: map[string]*openapi.Schema{
+							"ok":          {Type: "boolean"},
+							"result":      res,
+							"error_code":  {Type: "integer", Format: "int32"},
+							"description": {Type: "string"},
+						},
+					},
+				},
+			},
+			XUnwrapped: res,
+		}
+	}
+	chatIDSchema := &openapi.Schema{
+		OneOf: []*openapi.Schema{{Type: "integer", Format: "int64"}, {Type: "string"}},
+	}
+	fileOrStr := &openapi.Schema{
+		OneOf: []*openapi.Schema{{Ref: "#/components/schemas/InputFile"}, {Type: "string"}},
 	}
 
-	doc, err := tgbot.Compile(bundle)
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
+	doc := &openapi.Document{
+		OpenAPI: openapi.Version32,
+		Info:    openapi.Info{Title: "Telegram Bot API", Version: "10.5"},
+		Servers: []openapi.Server{{
+			URL:       "https://api.telegram.org/bot{token}",
+			Variables: map[string]openapi.ServerVariable{"token": {Default: "123456:ABC-DEF"}},
+		}},
+		XEnvelope: &openapi.Envelope{
+			OKField:          "ok",
+			ResultField:      "result",
+			ErrorCodeField:   "error_code",
+			DescriptionField: "description",
+			ParametersField:  "parameters",
+			ParametersSchema: "ResponseParameters",
+		},
+		Components: &openapi.Components{
+			Schemas: map[string]*openapi.Schema{
+				"InputFile": {Type: "string", Format: "binary", XKind: "file"},
+				"User": {
+					Type:     "object",
+					Required: []string{"id", "is_bot", "first_name"},
+					Properties: map[string]*openapi.Schema{
+						"id":         {Type: "integer", Format: "int64"},
+						"is_bot":     {Type: "boolean"},
+						"first_name": {Type: "string"},
+					},
+				},
+				"ResponseParameters": {
+					Type: "object",
+					Properties: map[string]*openapi.Schema{
+						"migrate_to_chat_id": {Type: "integer", Format: "int64"},
+						"retry_after":        {Type: "integer", Format: "int64"},
+					},
+				},
+				"Message": {
+					Type:     "object",
+					Required: []string{"message_id"},
+					Properties: map[string]*openapi.Schema{
+						"message_id":       {Type: "integer", Format: "int64"},
+						"text":             {Type: "string"},
+						"reply_to_message": {Ref: "#/components/schemas/Message"},
+					},
+				},
+				"ChatMemberOwner": {
+					Type:     "object",
+					Required: []string{"status", "user"},
+					Properties: map[string]*openapi.Schema{
+						"status": {Type: "string", Const: "creator"},
+						"user":   {Ref: "#/components/schemas/User"},
+					},
+				},
+				"ChatMemberLeft": {
+					Type:     "object",
+					Required: []string{"status", "user"},
+					Properties: map[string]*openapi.Schema{
+						"status": {Type: "string", Const: "left"},
+						"user":   {Ref: "#/components/schemas/User"},
+					},
+				},
+				"ChatMember": {
+					OneOf: []*openapi.Schema{
+						{Ref: "#/components/schemas/ChatMemberOwner"},
+						{Ref: "#/components/schemas/ChatMemberLeft"},
+					},
+					Discriminator: &openapi.Discriminator{
+						PropertyName: "status",
+						Mapping: map[string]string{
+							"creator": "#/components/schemas/ChatMemberOwner",
+							"left":    "#/components/schemas/ChatMemberLeft",
+						},
+					},
+				},
+				"InputMediaPhoto": {
+					Type:     "object",
+					Required: []string{"type", "media"},
+					Properties: map[string]*openapi.Schema{
+						"type":  {Type: "string", Const: "photo"},
+						"media": fileOrStr,
+					},
+				},
+				"InputMedia": {
+					OneOf: []*openapi.Schema{{Ref: "#/components/schemas/InputMediaPhoto"}},
+					Discriminator: &openapi.Discriminator{
+						PropertyName: "type",
+						Mapping:      map[string]string{"photo": "#/components/schemas/InputMediaPhoto"},
+					},
+				},
+				"Update": {
+					Type:     "object",
+					Required: []string{"update_id"},
+					Properties: map[string]*openapi.Schema{
+						"update_id": {Type: "integer", Format: "int64"},
+						"message":   {Ref: "#/components/schemas/Message"},
+					},
+				},
+			},
+		},
+		Paths: map[string]*openapi.PathItem{
+			"/sendPhoto": {
+				Post: &openapi.Operation{
+					OperationID: "sendPhoto",
+					XMultipart:  "direct",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"multipart/form-data": {
+								Schema: &openapi.Schema{
+									Type:     "object",
+									Required: []string{"chat_id", "photo"},
+									Properties: map[string]*openapi.Schema{
+										"chat_id": chatIDSchema,
+										"photo":   fileOrStr,
+										"caption": {Type: "string"},
+									},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": envelopeWrap(&openapi.Schema{Ref: "#/components/schemas/Message"}),
+					},
+				},
+			},
+			"/sendMediaGroup": {
+				Post: &openapi.Operation{
+					OperationID: "sendMediaGroup",
+					XMultipart:  "attach",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"multipart/form-data": {
+								Schema: &openapi.Schema{
+									Type:     "object",
+									Required: []string{"chat_id", "media"},
+									Properties: map[string]*openapi.Schema{
+										"chat_id": chatIDSchema,
+										"media":   {Type: "array", Items: &openapi.Schema{Ref: "#/components/schemas/InputMedia"}},
+									},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": envelopeWrap(&openapi.Schema{Type: "array", Items: &openapi.Schema{Ref: "#/components/schemas/Message"}}),
+					},
+				},
+			},
+			"/getChatMember": {
+				Post: &openapi.Operation{
+					OperationID: "getChatMember",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"application/json": {
+								Schema: &openapi.Schema{
+									Type:     "object",
+									Required: []string{"chat_id", "user_id"},
+									Properties: map[string]*openapi.Schema{
+										"chat_id": chatIDSchema,
+										"user_id": {Type: "integer", Format: "int64"},
+									},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": envelopeWrap(&openapi.Schema{Ref: "#/components/schemas/ChatMember"}),
+					},
+				},
+			},
+			"/getChatMemberCount": {
+				Post: &openapi.Operation{
+					OperationID: "getChatMemberCount",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"application/json": {
+								Schema: &openapi.Schema{
+									Type:       "object",
+									Required:   []string{"chat_id"},
+									Properties: map[string]*openapi.Schema{"chat_id": chatIDSchema},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": envelopeWrap(&openapi.Schema{Type: "integer", Format: "int64"}),
+					},
+				},
+			},
+			"/editmessagetext": {
+				Post: &openapi.Operation{
+					OperationID: "editmessagetext",
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"application/json": {
+								Schema: &openapi.Schema{
+									Type:       "object",
+									Required:   []string{"text"},
+									Properties: map[string]*openapi.Schema{"text": {Type: "string"}},
+								},
+							},
+						},
+					},
+					Responses: map[string]*openapi.Response{
+						"200": envelopeWrap(&openapi.Schema{
+							OneOf: []*openapi.Schema{
+								{Ref: "#/components/schemas/Message"},
+								{Type: "boolean"},
+							},
+						}),
+					},
+				},
+			},
+		},
+		Webhooks: map[string]*openapi.PathItem{
+			"update": {
+				Post: &openapi.Operation{
+					OperationID: "handleWebhookUpdate",
+					Parameters: []openapi.Parameter{{
+						Name:   "X-Telegram-Bot-Api-Secret-Token",
+						In:     "header",
+						Schema: &openapi.Schema{Type: "string"},
+					}},
+					RequestBody: &openapi.RequestBody{
+						Required: true,
+						Content: map[string]*openapi.MediaType{
+							"application/json": {Schema: &openapi.Schema{Ref: "#/components/schemas/Update"}},
+						},
+					},
+					Responses: map[string]*openapi.Response{"200": {Description: "ok"}},
+				},
+			},
+		},
 	}
 	code, err := golang.Generate(doc, golang.Options{Package: "tgbot"})
 	if err != nil {
@@ -303,22 +466,51 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 }
 
 func TestTreeShakeAndComponentModes(t *testing.T) {
-	bundle := &tgbot.Bundle{
-		Changelog: "#### November 22, 2026\n##### Bot API 10.5\n",
-		Types: map[string]string{
-			"inputfile": "# InputFile\nFile upload.\n",
-			"user":      "# User\n|Field|Type|Description|\n|-----------|\n|id|Integer|ID|\n",
-			"unused":    "# UnusedType\n|Field|Type|Description|\n|-----------|\n| ghost | String | Should be tree-shaken |\n",
-		},
-		Methods: map[string]string{
-			"getme":      "# getMe\nReturns [User](/bots/api/types/user.md).\n",
-			"unusedcall": "# unusedCall\nReturns [UnusedType](/bots/api/types/unused.md).\n",
-		},
+	wrapResp := func(ref string) *openapi.Response {
+		s := &openapi.Schema{Ref: ref}
+		return &openapi.Response{
+			Description: "ok",
+			Content: map[string]*openapi.MediaType{
+				"application/json": {
+					Schema: &openapi.Schema{
+						Type:     "object",
+						Required: []string{"ok"},
+						Properties: map[string]*openapi.Schema{
+							"ok":          {Type: "boolean"},
+							"result":      s,
+							"error_code":  {Type: "integer", Format: "int32"},
+							"description": {Type: "string"},
+						},
+					},
+				},
+			},
+			XUnwrapped: s,
+		}
 	}
-
-	doc, err := tgbot.Compile(bundle)
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
+	doc := &openapi.Document{
+		OpenAPI: openapi.Version32,
+		Info:    openapi.Info{Title: "Modes", Version: "10.5"},
+		Servers: []openapi.Server{{
+			URL:       "https://api.telegram.org/bot{token}",
+			Variables: map[string]openapi.ServerVariable{"token": {Default: "tok"}},
+		}},
+		XEnvelope: &openapi.Envelope{
+			OKField:          "ok",
+			ResultField:      "result",
+			ErrorCodeField:   "error_code",
+			DescriptionField: "description",
+		},
+		Components: &openapi.Components{
+			Schemas: map[string]*openapi.Schema{
+				"InputFile":  {Type: "string", Format: "binary", XKind: "file"},
+				"User":       {Type: "object", Required: []string{"id"}, Properties: map[string]*openapi.Schema{"id": {Type: "integer", Format: "int64"}}},
+				"UnusedType": {Type: "object", Properties: map[string]*openapi.Schema{"ghost": {Type: "string"}}},
+			},
+		},
+		Paths: map[string]*openapi.PathItem{
+			"/getMe":      {Post: &openapi.Operation{OperationID: "getMe", Responses: map[string]*openapi.Response{"200": wrapResp("#/components/schemas/User")}}},
+			"/unusedCall": {Post: &openapi.Operation{OperationID: "unusedCall", Responses: map[string]*openapi.Response{"200": wrapResp("#/components/schemas/UnusedType")}}},
+		},
 	}
 
 	tmp := t.TempDir()

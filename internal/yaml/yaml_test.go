@@ -252,7 +252,7 @@ func TestYAMLToJSONAdditionalCoverage(t *testing.T) {
 		{"flow-missing-colon", "a: {k 1}\n", "expected ':'"},
 		{"flow-nonscalar-key", "a: {[1]: 2}\n", "non-scalar mapping keys"},
 		{"bad-indent-map", "a: 1\n  b: 2\n", "unexpected indentation"},
-		{"bad-indent-seq", "- 1\n  - 2\n", "unexpected indentation"},
+		{"bad-indent-seq", "- \"1\"\n  - 2\n", "unexpected indentation"},
 		{"dup-chomp", "a: |--\n  x\n", "duplicate chomping"},
 		{"dup-indent", "a: |23\n  x\n", "duplicate indentation"},
 		{"bad-hex", "a: \"\\uZZZZ\"\n", "invalid unicode escape"},
@@ -351,5 +351,212 @@ func BenchmarkToJSON(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestFromJSONRoundTripOrderAndQuotingTraps(t *testing.T) {
+	rawJSON := `{
+  "openapi": "3.2.1",
+  "info": {
+    "title": "YAML Emitter Torture",
+    "version": "3.10",
+    "description": "Line one.\nLine two.\n",
+    "strip_desc": "Line A\nLine B",
+    "keep_desc": "Para 1\n\n\n",
+    "indented_desc": "  leading spaces\nnext",
+    "trailing_sp_desc": "line with space \nnext",
+    "ctrl_desc": "tab\there\r\nand\u0000null\b\f\u0085"
+  },
+  "traps": {
+    "": "empty-key",
+    "<<": "merge-key",
+    "200": "numeric-key",
+    "true": "bool-key",
+    "null": "null-key",
+    "a:b": "colon-key",
+    "yes": "NO",
+    "hex": "0x10",
+    "oct": "0o10",
+    "leadzero": "0123",
+    "float_str": "19.99",
+    "comment_like": "value # not a comment",
+    "colon_space": "key: value",
+    "doc_marker": "---",
+    "indicator": "@at",
+    "empty_obj": {},
+    "empty_arr": [],
+    "nested_seq": [[1, 2], [{"z_first": true, "a_second": false, "flt": 1.5, "nil": null}]]
+  }
+}`
+
+	emittedYAML, err := yaml.FromJSON([]byte(rawJSON))
+	if err != nil {
+		t.Fatalf("FromJSON failed: %v", err)
+	}
+
+	// Verify YAML block literal was used for clean multiline description
+	if !bytes.Contains(emittedYAML, []byte("description: |\n")) {
+		t.Fatalf("expected literal block '|' in emitted YAML:\n%s", emittedYAML)
+	}
+
+	// Round-trip back via ToJSON and verify deep & key-order equality!
+	backJSON, err := yaml.ToJSON(emittedYAML)
+	if err != nil {
+		t.Fatalf("ToJSON(FromJSON) failed: %v\nYAML:\n%s", err, emittedYAML)
+	}
+
+	var wantVal, gotVal any
+	if err := json.Unmarshal([]byte(rawJSON), &wantVal); err != nil {
+		t.Fatalf("unmarshal want: %v", err)
+	}
+	if err := json.Unmarshal(backJSON, &gotVal); err != nil {
+		t.Fatalf("unmarshal got: %v\nJSON:\n%s", err, backJSON)
+	}
+	wantCanon, _ := json.Marshal(wantVal)
+	gotCanon, _ := json.Marshal(gotVal)
+	if !bytes.Equal(wantCanon, gotCanon) {
+		t.Fatalf("round-trip mismatch:\nwant: %s\ngot:  %s\nyaml:\n%s", wantCanon, gotCanon, emittedYAML)
+	}
+
+	// Verify key order ("z_first" must appear before "a_second" in both YAML and round-tripped JSON)
+	zIdx := bytes.Index(emittedYAML, []byte("z_first:"))
+	aIdx := bytes.Index(emittedYAML, []byte("a_second:"))
+	if zIdx <= 0 || zIdx >= aIdx {
+		t.Fatalf("expected z_first before a_second in emitted YAML:\n%s", emittedYAML)
+	}
+
+	// Also verify FromJSON accepts YAML input directly (via ToJSON fallback) and rejects empty/invalid inputs
+	if y2, err := yaml.FromJSON([]byte("a: 1\nb: [true, null]\n")); err != nil || !bytes.Contains(y2, []byte("a: 1")) {
+		t.Fatalf("FromJSON on YAML input failed: out=%q err=%v", y2, err)
+	}
+	for _, bad := range []string{"   ", "{bad: [", `{"a":1}{"b":2}`} {
+		if _, err := yaml.FromJSON([]byte(bad)); err == nil {
+			t.Fatalf("expected error on invalid input %q", bad)
+		}
+	}
+	// Root scalar round-trip
+	if sc, err := yaml.FromJSON([]byte(`"hello"`)); err != nil || string(sc) != "hello\n" {
+		t.Fatalf("scalar root FromJSON got %q err=%v", sc, err)
+	}
+}
+
+func FuzzRoundTrip(f *testing.F) {
+	f.Add([]byte(`{"openapi":"3.2.1","info":{"title":"T","version":"1.0"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}`))
+	f.Add([]byte(`{"traps":["","null","true","false","0","01","3.10","yes","no","---","a: b","x # y","line1\nline2\n"]}`))
+	f.Add([]byte(`[[],{},[null,true,false,-42,3.14159]]`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		js1, err := yaml.ToJSON(data)
+		if err != nil {
+			return
+		}
+		yml, err := yaml.FromJSON(js1)
+		if err != nil {
+			t.Fatalf("FromJSON failed on valid JSON %s: %v", js1, err)
+		}
+		js2, err := yaml.ToJSON(yml)
+		if err != nil {
+			t.Fatalf("ToJSON failed on emitted YAML:\n%s\nerr: %v", yml, err)
+		}
+		var v1, v2 any
+		if err := json.Unmarshal(js1, &v1); err != nil {
+			return
+		}
+		if err := json.Unmarshal(js2, &v2); err != nil {
+			t.Fatalf("unmarshal round-trip JSON failed: %v\n%s", err, js2)
+		}
+		c1, _ := json.Marshal(v1)
+		c2, _ := json.Marshal(v2)
+		if !bytes.Equal(c1, c2) {
+			t.Fatalf("round-trip semantic drift:\njs1:  %s\nyaml:\n%s\njs2:  %s", c1, yml, c2)
+		}
+	})
+}
+
+func BenchmarkFromJSON(b *testing.B) {
+	largeJSON, err := yaml.ToJSON(syntheticYAMLSpec(200))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(largeJSON)))
+	for b.Loop() {
+		if _, err := yaml.FromJSON(largeJSON); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestYAMLMultiLineQuotedAndSeqBlockScalars(t *testing.T) {
+	yml := strings.Join([]string{
+		`petstore: "You can find out more about\`,
+		`  \ Swagger at http://swagger.io.\`,
+		`  \  Filters."`,
+		`openai: "Supported types:`,
+		`  jpeg, jpg, png."`,
+		`github: 'First line`,
+		`  second line`,
+		``,
+		`  new paragraph' # trailing comment`,
+		`stripe:`,
+		`  - florists`,
+		`  - >-`,
+		`    furniture_home_furnishings`,
+		`  - general_services`,
+	}, "\n")
+
+	js, err := yaml.ToJSON([]byte(yml))
+	if err != nil {
+		t.Fatalf("ToJSON multi-line quoted/seq: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(js, &m); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, js)
+	}
+	if got := m["petstore"]; got != "You can find out more about Swagger at http://swagger.io.  Filters." {
+		t.Fatalf("petstore = %q", got)
+	}
+	if got := m["openai"]; got != "Supported types: jpeg, jpg, png." {
+		t.Fatalf("openai = %q", got)
+	}
+	if got := m["github"]; got != "First line second line\nnew paragraph" {
+		t.Fatalf("github = %q", got)
+	}
+	stripe := m["stripe"].([]any)
+	if len(stripe) != 3 || stripe[1] != "furniture_home_furnishings" {
+		t.Fatalf("stripe = %#v", stripe)
+	}
+}
+
+func TestYAMLRealWorldPlainDashAndBigInt(t *testing.T) {
+	yml := strings.Join([]string{
+		"description: The custom agent filename without the extension",
+		"  - for example, performance-optimizer",
+		"  custom agent.",
+		"max_pos: 9223372036854776000",
+		"max_neg: -9223372036854776000",
+		"lead_zero_big: 09223372036854776000",
+	}, "\n")
+
+	js, err := yaml.ToJSON([]byte(yml))
+	if err != nil {
+		t.Fatalf("ToJSON: %v", err)
+	}
+	if !bytes.Contains(js, []byte(`"max_pos":9223372036854776000`)) {
+		t.Fatalf("expected raw JSON number for max_pos, got: %s", js)
+	}
+	if !bytes.Contains(js, []byte(`"max_neg":-9223372036854776000`)) {
+		t.Fatalf("expected raw JSON number for max_neg, got: %s", js)
+	}
+	if !bytes.Contains(js, []byte(`"lead_zero_big":"09223372036854776000"`)) {
+		t.Fatalf("expected leading-zero big int to stay string, got: %s", js)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(js, &m); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, js)
+	}
+	wantDesc := "The custom agent filename without the extension - for example, performance-optimizer custom agent."
+	if got := m["description"]; got != wantDesc {
+		t.Fatalf("description = %q, want %q", got, wantDesc)
 	}
 }

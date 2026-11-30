@@ -2,172 +2,177 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
-
-	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
-func TestCLIFormatsAndErrors(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "types"), 0o755)
-	_ = os.MkdirAll(filepath.Join(dir, "methods"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "types", "user.md"), []byte("# User\n|Field|Type|Description|\n|-----------|\n|id|Integer|ID|\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "methods", "getme.md"), []byte("# getMe\nReturns [User](/bots/api/types/user.md).\n"), 0o644)
-
-	specPath := filepath.Join(t.TempDir(), "openapi.json")
-	if err := runSpec([]string{"-format", "telegram/bot", "-in", dir, "-out", specPath}, io.Discard); err != nil {
-		t.Fatalf("runSpec: %v", err)
-	}
-	rawSpec, _ := os.ReadFile(specPath)
-	if !strings.Contains(string(rawSpec), `"openapi": "3.2.1"`) {
-		t.Fatalf("expected OpenAPI 3.2.1 output by default, got:\n%s", string(rawSpec))
-	}
-
-	spec31Path := filepath.Join(t.TempDir(), "openapi31.json")
-	if err := runSpec([]string{"-format", "telegram/bot", "-in", dir, "-out", spec31Path, "-target", "3.1"}, io.Discard); err != nil {
-		t.Fatalf("runSpec -target 3.1: %v", err)
-	}
-	rawSpec31, _ := os.ReadFile(spec31Path)
-	if !strings.Contains(string(rawSpec31), `"openapi": "3.1.1"`) {
-		t.Fatalf("expected OpenAPI 3.1.1 output with -target 3.1, got:\n%s", string(rawSpec31))
-	}
-
-	genPath := filepath.Join(t.TempDir(), "sdk_gen.go")
-	if err := runGen([]string{"-in", specPath, "-out", genPath, "-pkg", "demo", "-components", "client,webhook", "-methods", "getMe"}, io.Discard); err != nil {
-		t.Fatalf("runGen: %v", err)
-	}
-	if _, err := os.Stat(genPath); err != nil {
-		t.Fatalf("expected generated file: %v", err)
-	}
-
-	if err := runGen([]string{"-in", specPath, "-out", genPath, "-components", "invalid"}, io.Discard); err == nil {
-		t.Fatal("expected error for unknown component")
-	}
-	if err := runGen([]string{"-in", specPath, "-out", genPath, "-components", "none,client"}, io.Discard); err == nil {
-		t.Fatal("expected error combining none with client")
-	}
-	if err := runGen([]string{"-in", specPath, "-out", genPath, "-components", "none"}, io.Discard); err != nil {
-		t.Fatalf("runGen -components none: %v", err)
-	}
-	if err := runSpec([]string{"-format", "bad-format"}, io.Discard); err == nil {
-		t.Fatal("expected error for unsupported format")
-	}
-}
-
-func TestCLIUpgradeAndLegacySwagger2GenAndDiff(t *testing.T) {
+func TestConvertGeneratePipesStrict32AndComponents(t *testing.T) {
 	tmp := t.TempDir()
-	swag2Path := filepath.Join(tmp, "swagger.json")
-	upgradedPath := filepath.Join(tmp, "openapi.json")
-	genPath := filepath.Join(tmp, "pet_gen.go")
-
-	swag2 := "{\n" +
-		"  \"swagger\": \"2.0\",\n" +
-		"  \"info\": { \"title\": \"Pet API\", \"version\": \"1.0.0\" },\n" +
-		"  \"host\": \"pets.example.com\",\n" +
-		"  \"basePath\": \"/v1\",\n" +
-		"  \"schemes\": [\"https\"],\n" +
-		"  \"produces\": [\"application/json\"],\n" +
-		"  \"definitions\": {\n" +
-		"    \"Pet\": {\n" +
-		"      \"type\": \"object\",\n" +
-		"      \"required\": [\"id\"],\n" +
-		"      \"properties\": {\n" +
-		"        \"id\": { \"type\": \"integer\", \"format\": \"int64\" },\n" +
-		"        \"nick\": { \"type\": \"string\", \"x-nullable\": true }\n" +
-		"      }\n" +
-		"    }\n" +
-		"  },\n" +
-		"  \"paths\": {\n" +
-		"    \"/pets/{id}\": {\n" +
-		"      \"get\": {\n" +
-		"        \"operationId\": \"getPet\",\n" +
-		"        \"parameters\": [\n" +
-		"          { \"name\": \"id\", \"in\": \"path\", \"required\": true, \"type\": \"integer\", \"format\": \"int64\" }\n" +
-		"        ],\n" +
-		"        \"responses\": {\n" +
-		"          \"200\": { \"description\": \"OK\", \"schema\": { \"\x24ref\": \"#/definitions/Pet\" } }\n" +
-		"        }\n" +
-		"      }\n" +
-		"    }\n" +
-		"  }\n" +
-		"}"
-	_ = os.WriteFile(swag2Path, []byte(swag2), 0o644)
-
-	if err := runGen([]string{"-in", swag2Path, "-out", genPath, "-pkg", "pet"}, io.Discard); err != nil {
-		t.Fatalf("runGen directly on Swagger 2.0 failed: %v", err)
-	}
-	if err := runUpgrade([]string{"-in", swag2Path, "-out", upgradedPath}, io.Discard); err != nil {
-		t.Fatalf("runUpgrade failed: %v", err)
+	specPath := filepath.Join(tmp, "openapi.json")
+	specJSON := `{
+  "openapi": "3.2.1",
+  "info": { "title": "Demo Bot", "version": "1.0.0" },
+  "paths": {
+    "/getMe": {
+      "post": {
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/User" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "User": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64" }
+        }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(specPath, []byte(specJSON), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	var diffOut bytes.Buffer
-	if err := runDiff([]string{"-fail-on-breaking", swag2Path, upgradedPath}, &diffOut); err != nil {
-		t.Fatalf("expected zero diff between Swagger 2.0 and upgraded 3.2.1, got err=%v:\n%s", err, diffOut.String())
+	// Convert to OpenAPI 3.1 YAML
+	spec31YAML := filepath.Join(tmp, "nested", "openapi31.yaml")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"convert", "-to", "openapi@3.1", "-in", specPath, "-out", spec31YAML}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert -to openapi@3.1 failed: code=%d stderr=%s", code, stderr.String())
 	}
-}
-
-func TestCLIDiff(t *testing.T) {
-	tmp := t.TempDir()
-	oldPath := filepath.Join(tmp, "old.json")
-	newPath := filepath.Join(tmp, "new.json")
-
-	oldSpec := `{"openapi":"3.1.0","info":{"title":"Demo","version":"1.0.0"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{"description":"OK"}}}},"\/gone":{"delete":{"operationId":"removeGone","responses":{"204":{"description":"No Content"}}}}}}`
-	oldSpec = strings.ReplaceAll(oldSpec, `\/`, `/`)
-	newSpec := `{"openapi":"3.2.1","info":{"title":"Demo","version":"2.0.0"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{}}}},"/extra":{"query":{"operationId":"queryExtra","responses":{"200":{}}}}}}`
-	_ = os.WriteFile(oldPath, []byte(oldSpec), 0o644)
-	_ = os.WriteFile(newPath, []byte(newSpec), 0o644)
-
-	var textOut bytes.Buffer
-	if err := runDiff([]string{oldPath, newPath}, &textOut); err != nil {
-		t.Fatalf("runDiff text: %v", err)
-	}
-	if !strings.Contains(textOut.String(), "DELETE /gone") || !strings.Contains(textOut.String(), "QUERY /extra") {
-		t.Fatalf("unexpected text diff:\n%s", textOut.String())
+	raw31, _ := os.ReadFile(spec31YAML)
+	if !strings.Contains(string(raw31), "openapi: 3.1.1") {
+		t.Fatalf("expected OpenAPI 3.1.1 YAML, got:\n%s", string(raw31))
 	}
 
+	// Strict 3.2 check: apic generate rejects 3.1.1 YAML
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"generate", "-in", spec31YAML, "-out", filepath.Join(tmp, "fail.go")}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "apic convert -to openapi@3.2") {
+		t.Fatalf("expected strict 3.2 rejection with convert hint, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	// Pipe: YAML stdin -> convert -to openapi@3.2 (infers YAML on stdout) -> generate stdin -> stdout Go SDK!
+	var convertedBuf, genBuf bytes.Buffer
+	stderr.Reset()
+	if code := run([]string{"convert", "-to", "openapi@3.2"}, bytes.NewReader(raw31), &convertedBuf, &stderr); code != 0 {
+		t.Fatalf("pipe convert failed: code=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(convertedBuf.String(), "openapi: 3.2.1") {
+		t.Fatalf("expected sniffed YAML on stdout, got:\n%s", convertedBuf.String())
+	}
+	stderr.Reset()
+	if code := run([]string{"generate", "-pkg", "demo", "-components", "client,webhook", "-methods", "getMe"}, &convertedBuf, &genBuf, &stderr); code != 0 {
+		t.Fatalf("pipe generate failed: code=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(genBuf.String(), "package demo") {
+		t.Fatalf("expected Go SDK on stdout, got:\n%s", genBuf.String())
+	}
+
+	// Pipe JSON stdin -> convert -to openapi@3.2 -> JSON stdout
 	var jsonOut bytes.Buffer
-	err := runDiff([]string{"-json", "-fail-on-breaking", oldPath, newPath}, &jsonOut)
-	if err == nil || !strings.Contains(err.Error(), "1 breaking change") {
-		t.Fatalf("expected breaking error, got: %v", err)
+	stderr.Reset()
+	if code := run([]string{"convert", "-to", "openapi@3.2"}, strings.NewReader(specJSON), &jsonOut, &stderr); code != 0 {
+		t.Fatalf("pipe JSON convert failed: code=%d stderr=%s", code, stderr.String())
 	}
-	var rep openapi.DiffReport
-	if err := json.Unmarshal(jsonOut.Bytes(), &rep); err != nil {
-		t.Fatalf("invalid JSON report: %v\n%s", err, jsonOut.String())
-	}
-	if rep.OldVersion != "1.0.0" || rep.NewVersion != "2.0.0" || rep.BreakingCount() != 1 {
-		t.Fatalf("unexpected DiffReport: %+v", rep)
+	if !strings.HasPrefix(strings.TrimSpace(jsonOut.String()), "{") {
+		t.Fatalf("expected JSON on stdout, got:\n%s", jsonOut.String())
 	}
 
-	var sameOut bytes.Buffer
-	if err := runDiff([]string{"-fail-on-breaking", oldPath, oldPath}, &sameOut); err != nil {
-		t.Fatalf("expected clean diff on identical specs, got: %v", err)
+	// Component flag validation
+	genPath := filepath.Join(tmp, "sdk_gen.go")
+	for _, badComp := range []string{"invalid", "none,client"} {
+		if code := run([]string{"generate", "-in", specPath, "-out", genPath, "-components", badComp}, nil, &stdout, &stderr); code != 1 {
+			t.Fatalf("expected error for -components %q, got %d", badComp, code)
+		}
 	}
-	if err := runDiff([]string{oldPath}, &sameOut); err == nil {
-		t.Fatal("expected usage error when missing second file")
+	if code := run([]string{"generate", "-in", specPath, "-out", genPath, "-components", "none"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("generate -components none failed: %d", code)
 	}
 }
 
-func TestRunDispatchAndErrorPaths(t *testing.T) {
+func TestRemoteToolScriptAndCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script test")
+	}
 	tmp := t.TempDir()
-	specPath := filepath.Join(tmp, "spec.json")
-	upPath := filepath.Join(tmp, "up.json")
-	genPath := filepath.Join(tmp, "out", "sdk_gen.go")
+	counterFile := filepath.Join(tmp, "count.txt")
+	scriptPath := filepath.Join(tmp, "ref.sh")
+	script := "#!/bin/sh\nset -eu\necho x >> " + counterFile + "\ncat <<'EOF'\ntype: object\nproperties:\n  id:\n    type: string\nEOF\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	failScriptPath := filepath.Join(tmp, "fail.sh")
+	if err := os.WriteFile(failScriptPath, []byte("#!/bin/sh\necho 'auth denied' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	rootSpec := "openapi: 3.2.1\ninfo:\n  title: RemoteRef\n  version: '1.0'\npaths:\n  /x:\n    get:\n      operationId: getX\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://private.example.test/item.yaml'\n"
+	inPath := filepath.Join(tmp, "root.yaml")
+	outPath := filepath.Join(tmp, "bundled.json")
+	cacheDir := filepath.Join(tmp, ".apic-cache", "refs")
+	_ = os.WriteFile(inPath, []byte(rootSpec), 0o600)
+
+	var stdout, stderr bytes.Buffer
+	// Rejects -remote-tool builtin
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", "builtin"}, nil, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected builtin rejection, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	// Failing remote tool surfaces stderr message
+	stderr.Reset()
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", failScriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "auth denied") {
+		t.Fatalf("expected failing script stderr message, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	// Cold fetch via ref.sh
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert with ref.sh failed: code=%d stderr=%s", code, stderr.String())
+	}
+	// Warm cache hit (ref.sh not invoked again)
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert cached failed: code=%d stderr=%s", code, stderr.String())
+	}
+	b, _ := os.ReadFile(counterFile)
+	if lines := strings.Count(string(b), "\n"); lines != 1 {
+		t.Fatalf("expected 1 remote tool call across 2 runs, got %d", lines)
+	}
+
+	// Refresh forces second fetch
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir, "-refresh"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert -refresh failed: code=%d stderr=%s", code, stderr.String())
+	}
+	b, _ = os.ReadFile(counterFile)
+	if lines := strings.Count(string(b), "\n"); lines != 2 {
+		t.Fatalf("expected 2 remote tool calls after -refresh, got %d", lines)
+	}
+}
+
+func TestCLIDispatchErrorsAndHelpers(t *testing.T) {
+	tmp := t.TempDir()
+	validPath := filepath.Join(tmp, "valid.json")
 	badPath := filepath.Join(tmp, "bad.json")
 	missingPath := filepath.Join(tmp, "missing.json")
-	_ = os.WriteFile(specPath, []byte(`{"openapi":"3.1.0","info":{"title":"Mini","version":"1.0"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{}}}}}}`), 0o644)
-	_ = os.WriteFile(badPath, []byte(`{not-json`), 0o644)
+	outPath := filepath.Join(tmp, "out.json")
 
-	shards := filepath.Join(tmp, "shards")
-	_ = os.MkdirAll(filepath.Join(shards, "types"), 0o755)
-	_ = os.MkdirAll(filepath.Join(shards, "methods"), 0o755)
-	_ = os.WriteFile(filepath.Join(shards, "types", "user.md"), []byte("# User\n|Field|Type|Description|\n|-----------|\n|id|Integer|ID|\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(shards, "methods", "getme.md"), []byte("# getMe\nReturns [User](/bots/api/types/user.md).\n"), 0o644)
+	_ = os.WriteFile(validPath, []byte(`{"openapi":"3.1.0","info":{"title":"Demo","version":"1.0.0"},"paths":{}}`), 0o600)
+	_ = os.WriteFile(badPath, []byte(`{not-json`), 0o600)
 
 	cases := []struct {
 		name     string
@@ -176,52 +181,56 @@ func TestRunDispatchAndErrorPaths(t *testing.T) {
 	}{
 		{"no-args", nil, 2},
 		{"unknown-cmd", []string{"bogus"}, 2},
+		{"removed-gen-short", []string{"gen"}, 2},
+		{"removed-diff", []string{"diff"}, 2},
+		{"help", []string{"--help"}, 0},
 		{"version", []string{"version"}, 0},
-		{"-v", []string{"-v"}, 0},
-		{"spec-ok", []string{"spec", "-format", "telegram/bot", "-in", shards, "-out", filepath.Join(tmp, "tg", "openapi.json")}, 0},
-		{"spec-bad-flag", []string{"spec", "-nope"}, 1},
-		{"spec-bad-target", []string{"spec", "-format", "telegram/bot", "-in", shards, "-out", upPath, "-target", "9.9"}, 1},
-		{"upgrade-ok", []string{"upgrade", "-in", specPath, "-out", upPath}, 0},
-		{"upgrade-missing", []string{"upgrade", "-in", missingPath, "-out", upPath}, 1},
-		{"upgrade-bad-json", []string{"upgrade", "-in", badPath, "-out", upPath}, 1},
-		{"upgrade-bad-flag", []string{"upgrade", "-nope"}, 1},
-		{"gen-ok", []string{"gen", "-in", specPath, "-out", genPath, "-pkg", "mini"}, 0},
-		{"gen-missing", []string{"gen", "-in", missingPath, "-out", genPath}, 1},
-		{"gen-bad-json", []string{"gen", "-in", badPath, "-out", genPath}, 1},
-		{"gen-bad-flag", []string{"gen", "-nope"}, 1},
-		{"diff-ok", []string{"diff", specPath, upPath}, 0},
-		{"diff-bad-flag", []string{"diff", "-nope"}, 1},
-		{"diff-missing-old", []string{"diff", missingPath, specPath}, 1},
-		{"diff-missing-new", []string{"diff", specPath, missingPath}, 1},
+		{"convert-missing-to", []string{"convert", "-in", validPath}, 2},
+		{"convert-bad-to-token", []string{"convert", "-to", "openapi3.2", "-in", validPath}, 2},
+		{"convert-bad-proto", []string{"convert", "-to", "proto@3", "-in", validPath}, 1},
+		{"convert-bad-ext", []string{"convert", "-to", "openapi@3.2", "-in", validPath, "-out", filepath.Join(tmp, "x.txt")}, 1},
+		{"convert-missing-in", []string{"convert", "-to", "openapi@3.2", "-in", missingPath, "-out", outPath}, 1},
+		{"convert-bad-json", []string{"convert", "-to", "openapi@3.2", "-in", badPath, "-out", outPath}, 1},
+		{"convert-bad-flag", []string{"convert", "-nope"}, 1},
+		{"generate-missing", []string{"generate", "-in", missingPath}, 1},
+		{"generate-bad-json", []string{"generate", "-in", badPath}, 1},
+		{"generate-bad-flag", []string{"generate", "-nope"}, 1},
+		{"generate-builtin-tool", []string{"generate", "-in", validPath, "-remote-tool", "builtin"}, 1},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			got := run(tc.args, &stdout, &stderr)
-			if got != tc.wantCode {
-				t.Fatalf("run(%v) = %d, want %d (stdout=%q stderr=%q)", tc.args, got, tc.wantCode, stdout.String(), stderr.String())
+			var outBuf, errBuf bytes.Buffer
+			if got := run(tc.args, strings.NewReader(""), &outBuf, &errBuf); got != tc.wantCode {
+				t.Fatalf("run(%v) = %d, want %d (stderr=%q)", tc.args, got, tc.wantCode, errBuf.String())
 			}
 		})
+	}
+
+	if got := safeBaseDir("/dev/fd/63"); got != "" {
+		t.Fatalf("expected empty baseDir for /dev/fd/63, got %q", got)
+	}
+	var lbBuf bytes.Buffer
+	lb := &limitedBuffer{buf: &lbBuf, limit: 4}
+	_, _ = lb.Write([]byte("abcdef"))
+	_, _ = lb.Write([]byte("gh"))
+	if lbBuf.String() != "abcd" {
+		t.Fatalf("limitedBuffer = %q, want %q", lbBuf.String(), "abcd")
 	}
 }
 
 func TestFormatVersion(t *testing.T) {
 	info := &debug.BuildInfo{
 		GoVersion: "go1.26.0",
-		Main:      debug.Module{Version: "v0.4.0"},
+		Main:      debug.Module{Version: "v0.5.0"},
 		Settings: []debug.BuildSetting{
 			{Key: "vcs.revision", Value: "0123456789abcdef9999"},
 			{Key: "vcs.modified", Value: "true"},
 		},
 	}
-	got := formatVersion(info, true)
-	want := "apic v0.4.0 (0123456789ab-dirty, go1.26.0)"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	if got := formatVersion(info, true); got != "apic v0.5.0 (0123456789ab-dirty, go1.26.0)" {
+		t.Fatalf("got %q", got)
 	}
-
 	if fallback := formatVersion(nil, false); !strings.HasPrefix(fallback, "apic dev (") {
-		t.Fatalf("unexpected fallback version: %q", fallback)
+		t.Fatalf("unexpected fallback: %q", fallback)
 	}
 }

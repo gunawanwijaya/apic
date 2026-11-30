@@ -285,9 +285,13 @@ func splitMappingKV(s string) (key, val string, ok bool) {
 		}
 		switch c {
 		case '\'':
-			inS = true
+			if canOpenQuote(s, i) {
+				inS = true
+			}
 		case '"':
-			inD = true
+			if canOpenQuote(s, i) {
+				inD = true
+			}
 		case '[', '{':
 			depth++
 		case ']', '}':

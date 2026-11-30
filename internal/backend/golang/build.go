@@ -21,19 +21,20 @@ func (e *emitter) buildSchemas() []schemaView {
 	sort.Strings(names)
 
 	out := make([]schemaView, 0, len(names))
-	for _, name := range names {
-		s := e.doc.Components.Schemas[name]
+	for _, rawName := range names {
+		s := e.doc.Components.Schemas[rawName]
+		goName := e.goTypeName(rawName)
 		if branches, _ := splitNullBranches(s); len(branches) > 0 {
-			u := e.buildUnionView(name, s, branches)
+			u := e.buildUnionView(goName, s, branches)
 			out = append(out, schemaView{Union: &u})
 			continue
 		}
 		if e.isNamedEnumSchema(s) {
-			ev := e.buildEnumView(name, s)
+			ev := e.buildEnumView(goName, s)
 			out = append(out, schemaView{Enum: &ev})
 			continue
 		}
-		st := e.buildStructView(name, s, true)
+		st := e.buildStructView(goName, s, true)
 		out = append(out, schemaView{Struct: &st})
 	}
 	return out
@@ -66,17 +67,18 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 			continue
 		}
 		if part.Ref != "" && e.doc.Components != nil {
-			target := refName(part.Ref)
-			if ts := e.doc.Components.Schemas[target]; ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 && len(ts.Enum) == 0 {
-				if !trackCycles || !e.createsValueCycle(name, target) {
-					if !seenEmbeds[target] {
-						seenEmbeds[target] = true
-						embeds = append(embeds, target)
+			targetRaw := refName(part.Ref)
+			targetGo := e.goTypeName(targetRaw)
+			if ts := e.doc.Components.Schemas[targetRaw]; ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 && len(ts.Enum) == 0 {
+				if !trackCycles || !e.createsValueCycle(name, targetGo) {
+					if !seenEmbeds[targetGo] {
+						seenEmbeds[targetGo] = true
+						embeds = append(embeds, targetGo)
 					}
 					continue
 				}
 			}
-			addSchema(e.doc.Components.Schemas[target])
+			addSchema(e.doc.Components.Schemas[targetRaw])
 			continue
 		}
 		addSchema(part)
@@ -164,7 +166,7 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 	if s.Discriminator != nil && (len(s.Discriminator.Mapping) > 0 || s.Discriminator.DefaultMapping != "") {
 		u.DiscriminatorProp = s.Discriminator.PropertyName
 		for _, tag := range sortedKeys(s.Discriminator.Mapping) {
-			tName := refName(s.Discriminator.Mapping[tag])
+			tName := e.goTypeName(refName(s.Discriminator.Mapping[tag]))
 			tagByType[tName] = tag
 			u.DiscriminatorCases = append(u.DiscriminatorCases, discriminatorCase{
 				Tag:      tag,
@@ -172,7 +174,7 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 			})
 		}
 		if s.Discriminator.DefaultMapping != "" {
-			u.DefaultVariant = refName(s.Discriminator.DefaultMapping)
+			u.DefaultVariant = e.goTypeName(refName(s.Discriminator.DefaultMapping))
 		}
 	}
 
@@ -180,7 +182,7 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 	seenVariants := make(map[string]bool)
 	for _, sub := range branches {
 		if sub.Ref != "" && !e.isFileSchemaRef(sub) {
-			vName := refName(sub.Ref)
+			vName := e.goTypeName(refName(sub.Ref))
 			objVariantNames = append(objVariantNames, vName)
 			seenVariants[vName] = true
 			u.Variants = append(u.Variants, variantTagView{
@@ -283,12 +285,13 @@ func (e *emitter) buildRequiredStructGraph() {
 		if s == nil || (len(s.Properties) == 0 && len(s.AllOf) == 0) {
 			continue
 		}
+		fromGo := e.goTypeName(name)
 		edges := make(map[string]bool)
 		for _, part := range s.AllOf {
 			if part != nil && part.Ref != "" {
 				target := refName(part.Ref)
 				if ts := e.doc.Components.Schemas[target]; ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 && len(ts.Enum) == 0 {
-					edges[target] = true
+					edges[e.goTypeName(target)] = true
 				}
 			}
 		}
@@ -302,10 +305,10 @@ func (e *emitter) buildRequiredStructGraph() {
 				target := refName(prop.Ref)
 				ts := e.doc.Components.Schemas[target]
 				if ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 {
-					edges[target] = true
+					edges[e.goTypeName(target)] = true
 				}
 			}
 		}
-		e.reqValueRefs[name] = edges
+		e.reqValueRefs[fromGo] = edges
 	}
 }

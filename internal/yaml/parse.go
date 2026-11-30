@@ -202,7 +202,7 @@ func (p *yamlParser) parseSeqItem(ln yamlLine, seqIndent int) (*yamlNode, error)
 			return nil, err
 		}
 	} else {
-		node, err = p.parseInlineValue(valRest, itemCol, ln.num, false)
+		node, err = p.parseInlineValue(valRest, seqIndent, ln.num, false)
 		if err != nil {
 			return nil, err
 		}
@@ -354,21 +354,15 @@ func (p *yamlParser) parseInlineValue(valStr string, parentIndent, lineNum int, 
 	case rest[0] == '{' || rest[0] == '[':
 		node, err = p.parseFlowFromLines(rest, lineNum)
 	case rest[0] == '"':
-		s, n, qErr := parseDoubleQuoted(rest, lineNum)
+		s, qErr := p.parseQuotedFromLines(rest, '"', lineNum)
 		if qErr != nil {
 			return nil, qErr
-		}
-		if strings.TrimSpace(rest[n:]) != "" {
-			return nil, fmt.Errorf("yaml line %d: unexpected trailing content %q after quoted string", lineNum, strings.TrimSpace(rest[n:]))
 		}
 		node = &yamlNode{Kind: yamlString, Str: s}
 	case rest[0] == '\'':
-		s, n, qErr := parseSingleQuoted(rest, lineNum)
+		s, qErr := p.parseQuotedFromLines(rest, '\'', lineNum)
 		if qErr != nil {
 			return nil, qErr
-		}
-		if strings.TrimSpace(rest[n:]) != "" {
-			return nil, fmt.Errorf("yaml line %d: unexpected trailing content %q after quoted string", lineNum, strings.TrimSpace(rest[n:]))
 		}
 		node = &yamlNode{Kind: yamlString, Str: s}
 	default:
@@ -389,4 +383,36 @@ func (p *yamlParser) parseInlineValue(valStr string, parentIndent, lineNum int, 
 		p.anchors[anchor] = node
 	}
 	return node, nil
+}
+
+func (p *yamlParser) parseQuotedFromLines(first string, quote byte, lineNum int) (string, error) {
+	findClose := findDoubleQuotedClose
+	parseFn := parseDoubleQuoted
+	untermErr := "unterminated double-quoted string"
+	if quote == '\'' {
+		findClose = findSingleQuotedClose
+		parseFn = parseSingleQuoted
+		untermErr = "unterminated single-quoted string"
+	}
+
+	buf := first
+	end := findClose(buf)
+	for end < 0 && p.pos < len(p.lines) {
+		ln := p.lines[p.pos]
+		if isDocStart(ln) || isDocEnd(ln) {
+			break
+		}
+		p.pos++
+		buf += "\n" + ln.raw
+		end = findClose(buf)
+	}
+	if end < 0 {
+		return "", fmt.Errorf("yaml line %d: %s", lineNum, untermErr)
+	}
+	trailing := strings.TrimSpace(stripLineComment(buf[end:]))
+	if trailing != "" {
+		return "", fmt.Errorf("yaml line %d: unexpected trailing content %q after quoted string", lineNum, trailing)
+	}
+	s, _, err := parseFn(buf[:end], lineNum)
+	return s, err
 }

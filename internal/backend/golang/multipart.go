@@ -6,8 +6,8 @@ import (
 )
 
 func (e *emitter) annotateMultipart(schemas []schemaView, methods []methodView) bool {
-	hasFileSchema := false
-	if e.doc.Components != nil {
+	hasFileSchema := e.usesFileType
+	if !hasFileSchema && e.doc.Components != nil {
 		for _, s := range e.doc.Components.Schemas {
 			if s != nil && s.XKind == "file" {
 				hasFileSchema = true
@@ -199,8 +199,8 @@ func (e *emitter) buildMethodMultipartBodies(
 	fileTypes map[string]bool,
 	directUnionFields map[string]string,
 ) (hasBody, writeBody, decodeBody string) {
-	var hasBuf, writeBuf, decBuf strings.Builder
-	writeBuf.WriteString("var _parts []_apicUploadPart\nparts := &_parts\n")
+	var hasBuf, fieldsWriteBuf, decBuf strings.Builder
+	usesHoistParts := false
 
 	for _, f := range fields {
 		if f.JSONTag == "-" {
@@ -216,67 +216,78 @@ func (e *emitter) buildMethodMultipartBodies(
 
 		switch {
 		case f.Type == "InputFile":
-			fmt.Fprintf(&writeBuf, "if r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n",
+			fmt.Fprintf(&fieldsWriteBuf, "if r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n",
 				f.Name, wireName, f.Name, f.Name, wireName, f.Name)
 			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = up\n} else if raw, ok := mp.val(%q); ok {\nr.%s = InputFile{Filename: raw}\nr.%s._bindAttachments(mp.openAttachment)\n}\n",
 				wireName, f.Name, wireName, f.Name, f.Name)
 
 		case f.Type == "*InputFile":
-			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, *r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n}\n",
+			fmt.Fprintf(&fieldsWriteBuf, "if r.%s != nil {\nif r.%s.Reader != nil {\nif err := _apic.writeFormFile(mw, %q, *r.%s); err != nil {\nreturn err\n}\n} else if r.%s.Filename != \"\" {\nif err := mw.WriteField(%q, r.%s.Filename); err != nil {\nreturn err\n}\n}\n}\n",
 				f.Name, f.Name, wireName, f.Name, f.Name, wireName, f.Name)
 			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = &up\n} else if raw, ok := mp.val(%q); ok {\nv := InputFile{Filename: raw}\nv._bindAttachments(mp.openAttachment)\nr.%s = &v\n}\n",
 				wireName, f.Name, wireName, f.Name)
 
 		case directUnionFields[f.Type] != "":
+			usesHoistParts = true
 			dfField := directUnionFields[f.Type]
-			fmt.Fprintf(&writeBuf, "if df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := r.%s._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n",
+			fmt.Fprintf(&fieldsWriteBuf, "if df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := r.%s._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n",
 				f.Name, wireName, f.Name, wireName)
 			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = %s{%s: &up}\n} else if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nr.%s._bindAttachments(mp.openAttachment)\n}\n",
 				wireName, f.Name, f.Type, dfField, wireName, f.Name, wireName, f.Name)
 
 		case strings.HasPrefix(f.Type, "*") && directUnionFields[f.Type[1:]] != "":
+			usesHoistParts = true
 			uType := f.Type[1:]
 			dfField := directUnionFields[uType]
-			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := (*r.%s)._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n}\n",
+			fmt.Fprintf(&fieldsWriteBuf, "if r.%s != nil {\nif df, ok := r.%s._directUpload(); ok {\nif err := _apic.writeFormFile(mw, %q, df); err != nil {\nreturn err\n}\n} else {\nh := (*r.%s)._hoistUpload(parts)\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}\n}\n}\n",
 				f.Name, f.Name, wireName, f.Name, wireName)
 			fmt.Fprintf(&decBuf, "if up, ok := mp.openAttachment(%q); ok {\nr.%s = &%s{%s: &up}\n} else if raw, ok := mp.val(%q); ok {\nvar v %s\nif err := _apic.unmarshalMultipartJSON(raw, &v); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\nv._bindAttachments(mp.openAttachment)\nr.%s = &v\n}\n",
 				wireName, f.Name, uType, dfField, wireName, uType, wireName, f.Name)
 
 		case isFile:
+			usesHoistParts = true
 			hoistCode := fmt.Sprintf("var h %s\n%s\nif err := _apic.writeMultipartJSON(mw, %q, h); err != nil {\nreturn err\n}",
 				f.Type, genHoistStmt("h", "r."+f.Name, f.Type, 0), wireName)
 			if strings.HasPrefix(f.Type, "*") || ((strings.HasPrefix(f.Type, "[]") || strings.HasPrefix(f.Type, "map[")) && isOmitZero) {
-				fmt.Fprintf(&writeBuf, "if r.%s != nil {\n%s\n}\n", f.Name, hoistCode)
+				fmt.Fprintf(&fieldsWriteBuf, "if r.%s != nil {\n%s\n}\n", f.Name, hoistCode)
 			} else {
-				fmt.Fprintf(&writeBuf, "{\n%s\n}\n", hoistCode)
+				fmt.Fprintf(&fieldsWriteBuf, "{\n%s\n}\n", hoistCode)
 			}
 			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nif err := _apic.unmarshalMultipartJSON(raw, &r.%s); err != nil {\nreturn fmt.Errorf(\"field %s: %%w\", err)\n}\n%s\n}\n",
 				wireName, f.Name, wireName, genBindStmt("r."+f.Name, f.Type, "mp.openAttachment", 0))
 
 		case f.Type == "string":
 			if isOmitZero {
-				fmt.Fprintf(&writeBuf, "if r.%s != \"\" {\nif err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+				fmt.Fprintf(&fieldsWriteBuf, "if r.%s != \"\" {\nif err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
 			} else {
-				fmt.Fprintf(&writeBuf, "if err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
+				fmt.Fprintf(&fieldsWriteBuf, "if err := mw.WriteField(%q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
 			}
 			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nr.%s = raw\n}\n", wireName, f.Name)
 
 		case f.Type == "*string":
-			fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif err := mw.WriteField(%q, *r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+			fmt.Fprintf(&fieldsWriteBuf, "if r.%s != nil {\nif err := mw.WriteField(%q, *r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
 			fmt.Fprintf(&decBuf, "if raw, ok := mp.val(%q); ok {\nr.%s = &raw\n}\n", wireName, f.Name)
 
 		default:
 			if strings.HasPrefix(f.Type, "*") || ((strings.HasPrefix(f.Type, "[]") || strings.HasPrefix(f.Type, "map[")) && isOmitZero) {
-				fmt.Fprintf(&writeBuf, "if r.%s != nil {\nif err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
+				fmt.Fprintf(&fieldsWriteBuf, "if r.%s != nil {\nif err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n}\n", f.Name, wireName, f.Name)
 			} else {
-				fmt.Fprintf(&writeBuf, "if err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
+				fmt.Fprintf(&fieldsWriteBuf, "if err := _apic.writeMultipartJSON(mw, %q, r.%s); err != nil {\nreturn err\n}\n", wireName, f.Name)
 			}
 			e.emitMultipartScalarDecode(&decBuf, wireName, f.Name, f.Type)
 		}
 	}
 
 	hasBuf.WriteString("return false")
-	writeBuf.WriteString("for _, p := range _parts {\nif err := _apic.writeFormFile(mw, p.fieldName, InputFile{Filename: p.filename, Reader: p.reader}); err != nil {\nreturn err\n}\n}\nreturn nil")
+	var writeBuf strings.Builder
+	if usesHoistParts {
+		writeBuf.WriteString("var _parts []_apicUploadPart\nparts := &_parts\n")
+	}
+	writeBuf.WriteString(fieldsWriteBuf.String())
+	if usesHoistParts {
+		writeBuf.WriteString("for _, p := range _parts {\nif err := _apic.writeFormFile(mw, p.fieldName, InputFile{Filename: p.filename, Reader: p.reader}); err != nil {\nreturn err\n}\n}\n")
+	}
+	writeBuf.WriteString("return nil")
 	decBuf.WriteString("return mp.err")
 	return hasBuf.String(), writeBuf.String(), decBuf.String()
 }

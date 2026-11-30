@@ -112,7 +112,7 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 		if s.Discriminator != nil && (len(s.Discriminator.Mapping) > 0 || s.Discriminator.DefaultMapping != "") {
 			iu.DiscriminatorProp = s.Discriminator.PropertyName
 			for _, tag := range sortedKeys(s.Discriminator.Mapping) {
-				tName := refName(s.Discriminator.Mapping[tag])
+				tName := e.goTypeName(refName(s.Discriminator.Mapping[tag]))
 				tagByType[tName] = tag
 				iu.DiscriminatorCases = append(iu.DiscriminatorCases, discriminatorCase{
 					Tag:      tag,
@@ -120,12 +120,12 @@ func (e *emitter) resolveInlineOneOf(propHint string, s *openapi.Schema, branche
 				})
 			}
 			if s.Discriminator.DefaultMapping != "" {
-				iu.DefaultVariant = refName(s.Discriminator.DefaultMapping)
+				iu.DefaultVariant = e.goTypeName(refName(s.Discriminator.DefaultMapping))
 			}
 		}
 		for _, b := range branches {
 			if b.Ref != "" && !e.isFileSchemaRef(b) {
-				vName := refName(b.Ref)
+				vName := e.goTypeName(refName(b.Ref))
 				seenVariants[vName] = true
 				iu.Variants = append(iu.Variants, variantTagView{
 					TypeName: vName,
@@ -177,10 +177,8 @@ func (e *emitter) responseGoType(s *openapi.Schema) (string, bool) {
 	case "bool", "int64", "float64", "string", "time.Time":
 		return base, false
 	}
-	if e.doc.Components != nil {
-		if ts := e.doc.Components.Schemas[base]; e.isNamedEnumSchema(ts) {
-			return base, false
-		}
+	if ts := e.schemaByGoName(base); e.isNamedEnumSchema(ts) {
+		return base, false
 	}
 	return base, true
 }
@@ -194,10 +192,11 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 		target := refName(s.Ref)
 		if e.doc.Components != nil {
 			if ts := e.doc.Components.Schemas[target]; ts != nil && ts.XKind == "file" {
+				e.usesFileType = true
 				return "InputFile"
 			}
 		}
-		return target
+		return e.goTypeName(target)
 	}
 	if clean, hasNull := splitNullBranches(s); len(clean) > 0 {
 		if hasNull && len(clean) == 1 {
@@ -214,6 +213,7 @@ func (e *emitter) valueGoType(propHint string, s *openapi.Schema) string {
 		return "bool"
 	case "string":
 		if s.XKind == "file" {
+			e.usesFileType = true
 			return "InputFile"
 		}
 		switch s.Format {
@@ -271,8 +271,9 @@ func (e *emitter) fieldGoType(parentStruct, propName string, s *openapi.Schema, 
 		target := refName(s.Ref)
 		ts := e.doc.Components.Schemas[target]
 		if ts != nil && ts.XKind != "file" && len(unionBranches(ts)) == 0 {
-			if e.createsValueCycle(parentStruct, target) {
-				delete(e.reqValueRefs[parentStruct], target)
+			targetGo := e.goTypeName(target)
+			if e.createsValueCycle(parentStruct, targetGo) {
+				delete(e.reqValueRefs[parentStruct], targetGo)
 				return "*" + base
 			}
 		}
@@ -307,7 +308,7 @@ func (e *emitter) detectIntConstUnion(variants []string) *constUnionView {
 		return nil
 	}
 	v0, v1 := variants[0], variants[1]
-	s0, s1 := e.doc.Components.Schemas[v0], e.doc.Components.Schemas[v1]
+	s0, s1 := e.schemaByGoName(v0), e.schemaByGoName(v1)
 	if s0 == nil || s1 == nil {
 		return nil
 	}

@@ -8,10 +8,7 @@ import (
 )
 
 func (e *emitter) enumScalarType(typeName string) (string, bool) {
-	if e.doc == nil || e.doc.Components == nil {
-		return "", false
-	}
-	ts := e.doc.Components.Schemas[typeName]
+	ts := e.schemaByGoName(typeName)
 	if !e.isNamedEnumSchema(ts) {
 		return "", false
 	}
@@ -61,15 +58,16 @@ func (e *emitter) buildQueryStringBinding(
 
 	// Case 1: $ref to a component object schema -> typed struct field on Request
 	if s.Ref != "" && e.doc != nil && e.doc.Components != nil {
-		targetName := refName(s.Ref)
-		target := e.doc.Components.Schemas[targetName]
+		targetRaw := refName(s.Ref)
+		target := e.doc.Components.Schemas[targetRaw]
 		if target != nil && len(unionBranches(target)) == 0 && !e.isNamedEnumSchema(target) && target.XKind != "file" {
-			structFields := e.buildBodyFields(targetName, target, make(map[string]int))
+			targetGo := e.goTypeName(targetRaw)
+			structFields := e.buildBodyFields(targetGo, target, make(map[string]int))
 			if len(structFields) > 0 {
 				goName := uniqueFieldName(toExportedIdent(p.Name), seenFields)
-				goType := targetName
+				goType := targetGo
 				if !p.Required {
-					goType = "*" + targetName
+					goType = "*" + targetGo
 				}
 				var enc, dec strings.Builder
 				if p.Required {
@@ -90,7 +88,7 @@ func (e *emitter) buildQueryStringBinding(
 					writeLine(&enc, "\t}")
 
 					writeLine(&dec, "\t\tif len(q) > 0 {")
-					writeLine(&dec, fmt.Sprintf("\t\t\tvar qsVal %s", targetName))
+					writeLine(&dec, fmt.Sprintf("\t\t\tvar qsVal %s", targetGo))
 					for _, f := range structFields {
 						wName, _ := cutJSONTag(f.JSONTag)
 						e.emitFormDecodeField(&dec, "q", "qsVal."+f.Name, wName, f.Type, "\t\t\t")
@@ -98,17 +96,20 @@ func (e *emitter) buildQueryStringBinding(
 					writeLine(&dec, fmt.Sprintf("\t\t\treq.%s = &qsVal", goName))
 					writeLine(&dec, "\t\t}")
 				}
-				return &queryStringView{
-						FieldName:  goName,
-						GoType:     goType,
-						Required:   p.Required,
-						EncodeBody: strings.TrimRight(enc.String(), "\n"),
-						DecodeBody: strings.TrimRight(dec.String(), "\n"),
-					}, &fieldView{
-						Name:    goName,
-						Type:    goType,
-						JSONTag: "-",
-					}, nil, nil
+
+				qsView = &queryStringView{
+					FieldName:  goName,
+					GoType:     goType,
+					Required:   p.Required,
+					EncodeBody: strings.TrimRight(enc.String(), "\n"),
+					DecodeBody: strings.TrimRight(dec.String(), "\n"),
+				}
+				reqField = &fieldView{
+					Name:    goName,
+					Type:    goType,
+					JSONTag: "-",
+				}
+				return qsView, reqField, nil, nil
 			}
 		}
 	}
@@ -145,17 +146,19 @@ func (e *emitter) buildQueryStringBinding(
 	writeLine(&dec, fmt.Sprintf("\t\t\t\treq.%s[k] = q.Get(k)", goName))
 	writeLine(&dec, "\t\t\t}")
 	writeLine(&dec, "\t\t}")
-	return &queryStringView{
-			FieldName:  goName,
-			GoType:     "map[string]string",
-			Required:   p.Required,
-			EncodeBody: strings.TrimRight(enc.String(), "\n"),
-			DecodeBody: strings.TrimRight(dec.String(), "\n"),
-		}, &fieldView{
-			Name:    goName,
-			Type:    "map[string]string",
-			JSONTag: "-",
-		}, nil, nil
+	qsView = &queryStringView{
+		FieldName:  goName,
+		GoType:     "map[string]string",
+		Required:   p.Required,
+		EncodeBody: strings.TrimRight(enc.String(), "\n"),
+		DecodeBody: strings.TrimRight(dec.String(), "\n"),
+	}
+	reqField = &fieldView{
+		Name:    goName,
+		Type:    "map[string]string",
+		JSONTag: "-",
+	}
+	return qsView, reqField, nil, nil
 }
 
 func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, wireName, goType, indent string) {

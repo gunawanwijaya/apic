@@ -111,7 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          notes_footer=$(printf '\n\n## Install / Upgrade\n\n```bash\ngo get -tool [github.com/%s/cmd/apic@%s](https://github.com/%s/cmd/apic@%s)\n# or global binary:\ngo install [github.com/%s/cmd/apic@%s](https://github.com/%s/cmd/apic@%s)\n```\n' \
+          notes_footer=$(printf '\n\n## Install / Upgrade (Go 1.26+)\n\n```bash\ngo get -tool github.com/%s/cmd/apic@%s\n# or global binary:\ngo install github.com/%s/cmd/apic@%s\n```\n' \
             "${GITHUB_REPOSITORY}" "${VERSION}" "${GITHUB_REPOSITORY}" "${VERSION}")
 
           if gh release view "${VERSION}" >/dev/null 2>&1; then
@@ -127,5 +127,5 @@ jobs:
 
       - name: Warm Go Module Proxy & Index GoDoc (pkg.go.dev)
         run: |
-          GOPROXY=https://proxy.golang.org go list -m "github.com/${GITHUB_REPOSITORY}@${VERSION}"
-          curl -fsSL -X POST "https://pkg.go.dev/fetch/github.com/${GITHUB_REPOSITORY}@${VERSION}"
+          GOPROXY=[https://proxy.golang.org](https://proxy.golang.org) go list -m "[github.com/$](https://github.com/$){GITHUB_REPOSITORY}@${VERSION}"
+          curl -fsSL -X POST "[https://pkg.go.dev/fetch/github.com/$](https://pkg.go.dev/fetch/github.com/$){GITHUB_REPOSITORY}@${VERSION}"

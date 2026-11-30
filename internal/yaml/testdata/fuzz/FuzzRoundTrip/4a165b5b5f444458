@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"traps\":[\"\",\"null\",\"true\",\"false\",\"0\",\"01\",\"3.10\",\"yes\",\"no\",\x1e---\",\"a: b\",\"x # y\",\"line1\\n\\n\"]}")

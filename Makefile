@@ -1,48 +1,47 @@
-.PHONY: build vet test cover bench fuzz stats hooks pre-commit examples smoke-telegram clean
+.PHONY: doctor hooks pre-commit pre-release build vet test cover bench fuzz stats examples smoke-corpus clean
 
-EXAMPLE_DIRS := examples/rest-openapi examples/swagger2-petstore examples/stripe-checkout examples/github-rest examples/openai-responses
+EXAMPLE_DIRS := examples/rest-openapi
+
+doctor:
+	go run ./cmd/rig doctor
 
 hooks:
-	go run ./scripts/devstats pre-commit -install
+	go run ./cmd/rig hooks -install
 
 pre-commit:
-	go run ./scripts/devstats pre-commit -all
+	go run ./cmd/rig check -all
+
+pre-release: pre-commit test cover examples smoke-corpus
 
 cover: vet
-	go run ./scripts/devstats cover -by=file -warn-cover=80
+	go run ./cmd/rig cover -by=file -pkgs="./cmd/apic/... ./cmd/rig/... ./internal/..." -warn-cover=80 -min-total=85 -fail-on-warn
 
 bench:
-	go run ./scripts/devstats bench -sort=ns
+	go run ./cmd/rig bench -sort=ns
+
+fuzz:
+	go run ./cmd/rig fuzz -time=5s
 
 stats:
-	go run ./scripts/devstats all -warn-loc=450 -warn-cover=80
+	go run ./cmd/rig all -pkgs="./cmd/apic/... ./cmd/rig/... ./internal/..." -warn-loc=450 -warn-cover=80
 
 build:
 	mkdir -p bin
 	go build -trimpath -o bin/apic ./cmd/apic
+	go build -trimpath -o bin/hew ./cmd/hew
+	go build -trimpath -o bin/rig ./cmd/rig
 
 vet:
 	go vet ./...
 
 test: vet
-	go test -race -count=1 -v ./...
-
-fuzz:
-	go test -run=^$$ -fuzz=FuzzToJSON -fuzztime=5s ./internal/yaml go test -run=^$$ -fuzz=FuzzParseAndUpgrade -fuzztime=5s ./internal/openapi
-	go test -run=^$$ -fuzz=FuzzDiff -fuzztime=5s ./internal/openapi go test -run=^$$ -fuzz=FuzzGenerate -fuzztime=5s ./internal/backend/golang
+	go test -race -count=1 ./...
 
 examples:
-	@for dir in $(EXAMPLE_DIRS); do echo "==> $$dir" && (cd $$dir && go generate . && go vet . && go test -race -count=1 -v .) && rm -f $$dir/*_gen.go $$dir/*_gen_test.go $$dir/*_gen.json || exit 1; done
+	@for dir in $(EXAMPLE_DIRS); do (cd $$dir && go generate . && go vet . && go test -race -count=1 .) && rm -f $$dir/*_gen.go $$dir/*_gen_test.go $$dir/*_gen.json || exit 1; done
 
-smoke-telegram:
-	@rm -rf ./tmp/apic-smoke && mkdir -p ./tmp/apic-smoke/contract
-	go run ./cmd/apic spec -format telegram/bot -in https://core.telegram.org/bots/api.md -out ./tmp/apic-smoke/openapi.json
-	cd ./tmp/apic-smoke && go mod init example.com/tgsmoke
-	go run ./cmd/apic gen -in ./tmp/apic-smoke/openapi.json -out ./tmp/apic-smoke/tgbot_gen.go -pkg tgsmoke
-	go run ./cmd/apic gen -in ./tmp/apic-smoke/openapi.json -out ./tmp/apic-smoke/contract/contract_gen.go -pkg contract -components none
-	cd ./tmp/apic-smoke && go vet ./... && go test -race ./...
-	@rm -rf ./tmp/apic-smoke
-	@echo "Telegram Bot API live smoke build passed."
+smoke-corpus:
+	./examples/corpus.sh all
 
 clean:
 	rm -rf bin coverage.out ./tmp

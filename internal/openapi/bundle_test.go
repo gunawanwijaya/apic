@@ -2,8 +2,8 @@ package openapi_test
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +17,7 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
@@ -25,8 +25,6 @@ func writeFile(t *testing.T, path, content string) {
 func TestMultiFileMixedYAMLJSONBundleAndCycles(t *testing.T) {
 	dir := t.TempDir()
 
-	// Root OpenAPI 3.0 YAML spec referencing external PathItem, mounted top-level schema,
-	// cross-file cyclic schemas, and a JSON shard.
 	rootYAML := strings.Join([]string{
 		"openapi: 3.0.3",
 		"info:",
@@ -168,12 +166,10 @@ func TestMultiFileMixedYAMLJSONBundleAndCycles(t *testing.T) {
 		t.Fatalf("expected 404 schema ref #/components/schemas/ErrBody, got %+v", errSchema)
 	}
 
-	// Verify 3.0 nullable was upgraded inside external shard
 	acct := doc.Components.Schemas["Account"]
 	if acct == nil || !acct.Properties["nick"].Nullable {
 		t.Fatalf("expected Account.nick nullable upgraded, got %+v", acct)
 	}
-	// Verify cross-file cycle NodeA -> NodeB -> NodeA and local shard ref localMeta hoisted cleanly
 	if doc.Components.Schemas["NodeA"] == nil || doc.Components.Schemas["NodeB"] == nil || doc.Components.Schemas["LocalMeta"] == nil {
 		t.Fatalf("expected NodeA, NodeB, LocalMeta in schemas, got keys: %v", doc.Components.Schemas)
 	}
@@ -181,7 +177,6 @@ func TestMultiFileMixedYAMLJSONBundleAndCycles(t *testing.T) {
 		t.Fatalf("NodeB.back ref = %q, want #/components/schemas/NodeA", got)
 	}
 
-	// Verify byte-for-byte determinism across repeated UpgradeBytes runs
 	baseBytes, err := openapi.UpgradeBytes([]byte(rootYAML), opts)
 	if err != nil {
 		t.Fatalf("UpgradeBytes: %v", err)
@@ -228,30 +223,68 @@ func TestBundleSwagger2YAMLShard(t *testing.T) {
 	}
 }
 
-func TestBundleRemoteRefsAndErrors(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/schemas/item.yaml", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("type: object\nproperties:\n  tag:\n    \x24ref: './tag.json#/Tag'\n"))
-	})
-	mux.HandleFunc("/schemas/tag.json", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"Tag":{"type":"string"}}`))
-	})
-	ts := httptest.NewServer(mux)
-	defer ts.Close()
+func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
+	remoteFixtures := map[string]string{
+		"https://specs.example.test/schemas/item.yaml": "type: object\nproperties:\n  tag:\n    \x24ref: './tag.json#/Tag'\n",
+		"https://specs.example.test/schemas/tag.json":  `{"Tag":{"type":"string"}}`,
+	}
+	calls := 0
+	fetcher := func(_ context.Context, rawURL string) ([]byte, error) {
+		calls++
+		if body, ok := remoteFixtures[rawURL]; ok {
+			return []byte(body), nil
+		}
+		return nil, fmt.Errorf("not found: %s", rawURL)
+	}
 
-	remoteSpec := "openapi: 3.2.1\ninfo:\n  title: Remote\n  version: '1.0'\npaths:\n  /i:\n    get:\n      operationId: getI\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: '" + ts.URL + "/schemas/item.yaml'\n"
+	remoteSpec := "openapi: 3.2.1\ninfo:\n  title: Remote\n  version: '1.0'\npaths:\n  /i:\n    get:\n      operationId: getI\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://specs.example.test/schemas/item.yaml'\n"
 
-	// Disabled by default
+	// Disabled by default (nil RemoteFetcher)
 	if _, err := openapi.ParseAndUpgrade([]byte(remoteSpec), openapi.UpgradeOptions{}); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected remote disabled error, got %v", err)
 	}
-	// Enabled via AllowRemote
-	doc, err := openapi.ParseAndUpgrade([]byte(remoteSpec), openapi.UpgradeOptions{AllowRemote: true})
+
+	// Enabled via RemoteFetcher + disk CacheDir
+	cacheDir := filepath.Join(t.TempDir(), ".apic-cache", "refs")
+	opts := openapi.UpgradeOptions{RemoteFetcher: fetcher, CacheDir: cacheDir}
+	doc, err := openapi.ParseStrict32([]byte(remoteSpec), opts)
 	if err != nil {
-		t.Fatalf("ParseAndUpgrade remote: %v", err)
+		t.Fatalf("ParseStrict32 remote #1: %v", err)
 	}
 	if doc.Components.Schemas["Item"] == nil || doc.Components.Schemas["Tag"] == nil {
 		t.Fatalf("expected Item and relative remote Tag hoisted, got %+v", doc.Components.Schemas)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 remote fetches on cold cache, got %d", calls)
+	}
+
+	// Second run hits cache -> 0 additional fetcher calls
+	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
+		t.Fatalf("ParseStrict32 remote #2 (cached): %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 0 additional fetches on warm cache, got %d total", calls)
+	}
+
+	// RefreshCache bypasses cache -> 2 more fetches
+	opts.RefreshCache = true
+	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
+		t.Fatalf("ParseStrict32 remote #3 (refresh): %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("expected 4 total fetches after RefreshCache, got %d", calls)
+	}
+
+	// ParseStrict32 rejects Swagger 2.0, OpenAPI 3.0, OpenAPI 3.1, and missing version
+	for _, bad := range []string{
+		`{"swagger":"2.0","info":{"title":"Old","version":"1"}}`,
+		`{"openapi":"3.0.3","info":{"title":"Old","version":"1"}}`,
+		`{"openapi":"3.1.0","info":{"title":"Old","version":"1"}}`,
+		`{"info":{"title":"NoVer","version":"1"}}`,
+	} {
+		if _, err := openapi.ParseStrict32([]byte(bad), openapi.UpgradeOptions{}); err == nil {
+			t.Fatalf("expected ParseStrict32 to reject %s", bad)
+		}
 	}
 
 	// Error cases
@@ -289,6 +322,12 @@ func TestBundleRemoteRefsAndErrors(t *testing.T) {
 			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'ftp://example.com/a.yaml'\n",
 			opts:    openapi.UpgradeOptions{BaseDir: dir},
 			wantErr: "unsupported URI scheme",
+		},
+		{
+			name:    "fetcher-error",
+			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'https://specs.example.test/missing.yaml'\n",
+			opts:    openapi.UpgradeOptions{RemoteFetcher: fetcher},
+			wantErr: "not found",
 		},
 	}
 	for _, tc := range errCases {

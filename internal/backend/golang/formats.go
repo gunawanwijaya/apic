@@ -55,7 +55,7 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 		tName := refName(elem.Ref)
 		if target := e.doc.Components.Schemas[tName]; target != nil {
 			if e.isNamedEnumSchema(target) {
-				customElem = tName
+				customElem = e.goTypeName(tName)
 			}
 			elem = target
 		}

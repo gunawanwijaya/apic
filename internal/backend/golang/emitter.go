@@ -26,8 +26,11 @@ type emitter struct {
 	inlineOrder        []*inlineUnionView
 	extraStructs       []structView
 	usedNames          map[string]bool
+	schemaGoNames      map[string]string
+	schemaRawByGo      map[string]string
 	reqValueRefs       map[string]map[string]bool
 	usesRawJSON        bool
+	usesFileType       bool
 	usesTime           bool
 	usesDate           bool
 	dateTypeName       string
@@ -76,19 +79,55 @@ type emitter struct {
 
 func newEmitter(doc *openapi.Document, opts Options) *emitter {
 	e := &emitter{
-		doc:          doc,
-		opts:         opts,
-		inlineByKey:  make(map[string]*inlineUnionView),
-		usedNames:    make(map[string]bool),
-		reqValueRefs: make(map[string]map[string]bool),
+		doc:           doc,
+		opts:          opts,
+		inlineByKey:   make(map[string]*inlineUnionView),
+		usedNames:     make(map[string]bool),
+		schemaGoNames: make(map[string]string),
+		schemaRawByGo: make(map[string]string),
+		reqValueRefs:  make(map[string]map[string]bool),
 	}
 	if doc.Components != nil {
-		for name := range doc.Components.Schemas {
-			e.usedNames[name] = true
+		names := sortedKeys(doc.Components.Schemas)
+		for _, raw := range names {
+			if isValidSchemaGoIdent(raw) {
+				e.schemaGoNames[raw] = raw
+				e.schemaRawByGo[raw] = raw
+				e.usedNames[raw] = true
+			}
+		}
+		for _, raw := range names {
+			if _, ok := e.schemaGoNames[raw]; ok {
+				continue
+			}
+			base := toExportedIdent(raw)
+			if !isValidSchemaGoIdent(base) {
+				base += "Schema"
+			}
+			goName := e.uniqueTypeName(base)
+			e.schemaGoNames[raw] = goName
+			e.schemaRawByGo[goName] = raw
 		}
 	}
 	e.buildRequiredStructGraph()
 	return e
+}
+
+func (e *emitter) goTypeName(raw string) string {
+	if name, ok := e.schemaGoNames[raw]; ok {
+		return name
+	}
+	return raw
+}
+
+func (e *emitter) schemaByGoName(goName string) *openapi.Schema {
+	if e.doc.Components == nil {
+		return nil
+	}
+	if raw, ok := e.schemaRawByGo[goName]; ok {
+		return e.doc.Components.Schemas[raw]
+	}
+	return e.doc.Components.Schemas[goName]
 }
 
 func (e *emitter) uniqueTypeName(base string) string {
@@ -118,11 +157,9 @@ func (e *emitter) buildOverlapCases(variants []string) []overlapCase {
 	cases := make([]overlapCase, 0, len(variants))
 	for idx, vName := range variants {
 		var known, req []string
-		if e.doc.Components != nil {
-			if vs := e.doc.Components.Schemas[vName]; vs != nil {
-				known = orderedKeys(vs)
-				req = vs.Required
-			}
+		if vs := e.schemaByGoName(vName); vs != nil {
+			known = orderedKeys(vs)
+			req = vs.Required
 		}
 		cases = append(cases, overlapCase{
 			Index:            idx,

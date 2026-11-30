@@ -34,22 +34,11 @@ jobs:
         with:
           languages: ${{ matrix.language }}
 
-      - name: Generate example SDKs & build Go targets for CodeQL
-        if: matrix.language == 'go'
-        run: |
-          go build ./...
-          for dir in examples/*; do
-            if [ -f "$dir/go.mod" ]; then
-              (cd "$dir" && go generate . && go build ./...)
-            fi
-          done
-
       - name: Generate example SDK & build Go targets for CodeQL
         if: matrix.language == 'go'
         run: |
-          (cd examples/rest-openapi && go generate .)
           go build ./...
-          (cd examples/rest-openapi && go build ./...)
+          (cd examples/rest-openapi && go generate . && go build ./...)
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4

@@ -160,8 +160,8 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 		if mt == nil || mt.Schema == nil || mt.Schema.Ref == "" {
 			continue
 		}
-		payloadType := refName(mt.Schema.Ref)
-		if e.doc.Components == nil || e.doc.Components.Schemas[payloadType] == nil {
+		payloadRaw := refName(mt.Schema.Ref)
+		if e.doc.Components == nil || e.doc.Components.Schemas[payloadRaw] == nil {
 			continue
 		}
 		validKeys = append(validKeys, key)
@@ -171,7 +171,7 @@ func (e *emitter) buildWebhooks(methods []methodView) []webhookView {
 	for _, key := range validKeys {
 		item := e.doc.Webhooks[key]
 		mt := e.lookupMediaType(item.Post.RequestBody.Content, "application/json")
-		payloadType := refName(mt.Schema.Ref)
+		payloadType := e.goTypeName(refName(mt.Schema.Ref))
 
 		secretHeader := ""
 		for _, p := range item.Post.Parameters {
@@ -234,11 +234,9 @@ func (e *emitter) seedResponseFieldNames(embedded bool, empty bool, binary bool,
 		seen["ContentType"] = 1
 	case embedded:
 		seen[goType] = 1
-		if e.doc.Components != nil {
-			if s := e.doc.Components.Schemas[goType]; s != nil {
-				for _, f := range e.buildBodyFields(goType, s, make(map[string]int)) {
-					seen[f.Name] = 1
-				}
+		if s := e.schemaByGoName(goType); s != nil {
+			for _, f := range e.buildBodyFields(goType, s, make(map[string]int)) {
+				seen[f.Name] = 1
 			}
 		}
 	case !empty:

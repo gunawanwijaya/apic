@@ -2,6 +2,7 @@ package golang
 
 import (
 	"fmt"
+	"go/token"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,20 @@ var initialisms = map[string]string{
 	"id": "ID", "ids": "IDs", "url": "URL", "urls": "URLs",
 	"api": "API", "http": "HTTP", "https": "HTTPS", "ip": "IP",
 	"json": "JSON", "html": "HTML", "rgb": "RGB", "mime": "MIME",
+}
+
+var predeclaredGoIdents = map[string]bool{
+	"any": true, "bool": true, "byte": true, "comparable": true,
+	"complex64": true, "complex128": true, "error": true,
+	"float32": true, "float64": true, "int": true, "int8": true,
+	"int16": true, "int32": true, "int64": true, "rune": true,
+	"string": true, "uint": true, "uint8": true, "uint16": true,
+	"uint32": true, "uint64": true, "uintptr": true,
+	"true": true, "false": true, "iota": true, "nil": true,
+}
+
+func isValidSchemaGoIdent(name string) bool {
+	return token.IsIdentifier(name) && !predeclaredGoIdents[name]
 }
 
 func toExportedIdent(raw string) string {

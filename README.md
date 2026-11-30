@@ -3,59 +3,172 @@
 [![CI](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml/badge.svg)](https://github.com/gunawanwijaya/apic/actions/workflows/codeql.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/gunawanwijaya/apic.svg)](https://pkg.go.dev/github.com/gunawanwijaya/apic)
+[![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-`apic` is a 100% pure-Go (`stdlib`-only) compiler that ingests **Swagger 2.0** and **OpenAPI 3.0 / 3.1 / 3.2.1** contracts in **JSON or YAML** (including multi-file `$ref` graphs and sharded upstream vendor docs) and emits **single-file, zero-dependency Go SDKs** (`API` interface, `*Client`, `securitySchemes` transports + `Server.Auth`, `iter.Seq2` streaming, typed RFC 9457 errors, and concurrency-safe `*Server` + `Webhook`) built for `//go:generate`.
+`apic` is a 100% pure-Go (`stdlib`-only) compiler that upgrades **Swagger 2.0** and **OpenAPI 3.0 / 3.1 / 3.2** specifications (JSON or YAML 1.2) into canonical **OpenAPI 3.2.1** documents and compiles them into **single-file, zero-dependency Go SDKs**.
 
-No external dependencies exist in `go.mod` or in any generated SDK—even YAML 1.2 parsing, `$ref` bundling, form encoding, and multipart `io.Pipe` streaming are implemented in pure Go `stdlib`.
-
----
-
-## Key Capabilities (`v0.4.0`)
-
-1. **Multi-Era OpenAPI `2.0`–`3.2.1` + Native Zero-Dep YAML:** Accepts Swagger `2.0`, OpenAPI `3.0.x`, `3.1.x`, and `3.2.1` in `.json` or `.yaml` while preserving exact source property ordering. Bundles local multi-file `$ref` shards, hoists JSON Schema `$defs`, and dereferences component `parameters`, `requestBodies`, `responses`, `headers`, `pathItems`, and `mediaTypes`.
-2. **REST Wire Completeness:** Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, OpenAPI 3.2 `QUERY`, and `additionalOperations`; typed `path`, `query` (including CSV `explode: false`), `header`, `cookie`, and `in: "querystring"` parameters; `application/x-www-form-urlencoded` bodies; typed response headers (`ETag`, `Request-Id`, `Location`); and `time.Time` (`date-time`), civil `Date` (`date`), `[]byte` (`byte`), and `uuid` formats.
-3. **Typed `4xx`/`5xx`/`default` & RFC 9457 `ProblemDetails` Errors:** Compiles documented error schemas and `application/problem+json` responses into typed Go `error` values compatible with `errors.As` symmetrically across `*Client` and `*Server`.
-4. **Native `iter.Seq2` Streaming & Zero-`reflect` Multipart:** Compiles `text/event-stream` (SSE `schema` and OpenAPI 3.2 `itemSchema`), `application/x-ndjson`, `application/jsonl`, and `application/json-seq` (`0x1E`) endpoints to `iter.Seq2[<Op>Response, error]`, alongside streaming `io.Pipe` multipart uploads and `io.ReadCloser` binary downloads.
-5. **First-Class `securitySchemes` & Discriminated Unions:** Emits `Bearer`, `Basic`, and `header`/`query`/`cookie` `apiKey` `http.RoundTripper`s, pre-decode `Server.Auth` middleware, and sealed `oneOf`/`anyOf` unions (including OpenAPI 3.2 `discriminator.defaultMapping` fallbacks).
+Most OpenAPI generators drag dozens of transitive packages into your `go.mod`, choke on real-world vendor YAML quirks, or dump hundreds of loosely-typed files into your repo. `apic` ships **zero external dependencies** in its own binary *and* in every SDK it generates—implementing YAML 1.2 Core Schema parsing, multi-file `$ref` bundling, `x-www-form-urlencoded` encoding, `iter.Seq2` SSE/NDJSON streaming, and `io.Pipe` multipart uploads purely on Go's standard library.
 
 ---
 
-## Quickstart (`go tool` + `//go:generate`)
+## Why `apic`
 
-### 1. Pin `apic` (and Optional `mockgen`) as Go Tools (Go 1.26+)
+* **One File In, One File Out, Zero `go.mod` Pollution:** Emits a single `gofmt`-formatted `*_gen.go` file containing domain types, a symmetric `API` interface, `*Client`, `http.RoundTripper` auth transports, typed `4xx`/`5xx`/RFC 9457 `ProblemDetails` errors, and a concurrency-safe `*Server` + `Webhook` `http.Handler`.
+* **Clean Two-Stage Compiler (`convert` -> `generate`):** Normalize messy Swagger `2.0` or OpenAPI `3.0`/`3.1` YAML shards once via `apic convert -to openapi@3.2`, then compile strict OpenAPI `3.2.x` into Go via `apic generate`—either committed for clean PR diffs or piped in memory via `stdin`/`stdout`.
+* **Hermeic by Default, Pluggable for Remote `$ref`s:** `apic` never imports `net/http` or touches credentials during compilation. When an upstream spec references remote URLs, pass an executable fetcher (`-remote-tool ./examples/ref.sh`) backed by deterministic disk caching under `.apic-cache/refs`.
+* **Tree-Shaking & Layer Selection:** Compiling a massive vendor spec like GitHub or Stripe for three endpoints? Pass `-methods getPetById,uploadFile` to prune unreachable schemas and `-components client` (or `none` for types/interface only) to emit strictly what your binary needs.
+
+---
+
+## End-to-End Quickstart (Swagger Petstore 2.0 -> Go SDK)
+
+> **Toolchain Requirement — Go `1.26+` Required:**
+> `apic` and the code it generates target **Go 1.26+** (matching Go's active supported release window alongside Go 1.27):
+> - **Byte-identical `gofmt` across dev & CI:** `apic` formats generated code in-memory via `go/format` (`go/printer`), whose formatting heuristics evolve across Go releases. Enforcing Go `1.26+` with `go.mod` `tool` pinning ensures deterministic, zero-diff `*_gen.go` output across every developer machine and CI check.
+> - **Modern `stdlib` without legacy shims:** Generated SDKs rely directly on `encoding/json` `omitzero` tags, `iter.Seq2` streaming iterators, method-routed `net/http.ServeMux` patterns (`"GET /pet/{petId}"`), and `http.NewResponseController` with zero backport dependencies.
+
+### 1. Install or Pin `apic`
+
+**For project repositories (recommended):** Pin `apic` inside your module's `go.mod` `tool` stanza so every developer and CI runner executes the exact same compiler version via `go tool apic` without global `$PATH` drift:
 
 ```bash
-go get -tool [github.com/gunawanwijaya/apic/cmd/apic@latest](https://github.com/gunawanwijaya/apic/cmd/apic@latest)
+go get -tool github.com/gunawanwijaya/apic/cmd/apic@latest
+# Optional: pin uber-go/mock if you generate typed mocks for the emitted API interface
 go get -tool go.uber.org/mock/mockgen@latest
 ```
 
-### 2. Add `//go:generate` Directives (JSON or YAML, Any OpenAPI Version)
+**For standalone shell / Unix pipe usage:** Install the `apic` binary directly into `$GOBIN`:
 
-```go
-//go:generate go tool apic gen -in openapi.yaml -out sdk_gen.go -pkg tasks
-//go:generate go tool mockgen -typed -destination=sdk_mock_gen_test.go -package=tasks . API
-package tasks
+```bash
+go install github.com/gunawanwijaya/apic/cmd/apic@latest
 ```
 
-Run `go generate ./...`, then compose standard `net/http` primitives:
+### 2. Reproducible `//go:generate` Workflow (Recommended for Teams)
+
+`go generate` does not execute shell pipes (`|`), so `apic` splits normalization and code generation into two explicit, cache-friendly directives:
+
+1. **`apic convert -to openapi@3.2`** reads your upstream Swagger `2.0` / OpenAPI `3.0`–`3.2` `.yaml` or `.json` spec, resolves local `$ref` files, hoists `$defs`, and writes a canonical OpenAPI `3.2.1` spec (`openapi_gen.json`).
+2. **`apic generate`** compiles that OpenAPI `3.2.1` spec into a single-file Go package (`petstore_gen.go`). Use `-methods` to tree-shake unused endpoints or `-components client,server,webhook` to select runtime layers.
+
+Download the official Swagger 2.0 Petstore YAML once:
+
+```bash
+curl -fsSL https://petstore.swagger.io/v2/swagger.yaml -o swagger.yaml
+```
+
+Add `gen.go` to your package:
 
 ```go
-cli := tasks.NewClient(&http.Client{
-	Timeout:   15 * time.Second,
-	Transport: tasks.BearerAuthTransport{Base: http.DefaultTransport, Token: os.Getenv("API_TOKEN")},
-})
+//go:generate go tool apic convert -to openapi@3.2 -in swagger.yaml -out openapi_gen.json
+//go:generate go tool apic generate -in openapi_gen.json -out petstore_gen.go -pkg petstore
+//go:generate go tool mockgen -typed -destination=petstore_mock_gen_test.go -package=petstore . API
+package petstore
+```
 
-for ev, err := range cli.StreamTaskEvents(ctx, tasks.StreamTaskEventsRequest{}) {
+Run `go generate ./...` to produce `openapi_gen.json`, `petstore_gen.go`, and typed mocks.
+
+### 3. Alternative: One-Liner Unix Pipe (Zero Intermediate Files)
+
+When prototyping, scripting, or pulling specs in CI without checking intermediate JSON into git, `apic convert` and `apic generate` stream YAML/JSON over `stdin` and `stdout`:
+
+```bash
+curl -fsSL https://petstore.swagger.io/v2/swagger.yaml \
+  | apic convert -to openapi@3.2 \
+  | apic generate -out petstore_gen.go -pkg petstore
+```
+
+### 4. Use the Generated `petstore` Client & Server
+
+Every operation compiles to `<Method>(ctx, <Method>Request) (<Method>Response, error)` on both the `API` interface and `*Client`, using standard `*http.Client` transports and streaming `InputFile` readers for `multipart/form-data`:
+
+```go
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+
+	"example.com/myapp/petstore"
+)
+
+func run(ctx context.Context) error {
+	cli := petstore.NewClient(&http.Client{Timeout: 10 * time.Second})
+	cli.BaseURL = "https://petstore.swagger.io/v2"
+
+	// 1. Typed query slices (GET /pet/findByStatus?status=available)
+	avail, err := cli.FindPetsByStatus(ctx, petstore.FindPetsByStatusRequest{
+		Status: []string{"available"},
+	})
 	if err != nil {
-		var prob *tasks.ProblemDetails
-		if errors.As(err, &prob) {
-			log.Printf("problem %d: %s", prob.Status, prob.Detail)
-		}
 		return err
 	}
-	fmt.Println(ev.ID, ev.Title)
+	fmt.Printf("found %d available pets\n", len(avail.Result))
+
+	// 2. Path params + embedded response struct (GET /pet/{petId})
+	pet, err := cli.GetPetById(ctx, petstore.GetPetByIdRequest{PetId: 42})
+	if err != nil {
+		return err
+	}
+	fmt.Println("pet name:", pet.Name)
+
+	// 3. Zero-reflect streaming multipart upload (POST /pet/{petId}/uploadImage)
+	img := bytes.NewReader([]byte("...jpeg-bytes..."))
+	_, err = cli.UploadFile(ctx, petstore.UploadFileRequest{
+		PetId: 42,
+		File:  &petstore.InputFile{Filename: "bark.jpg", Reader: img},
+	})
+	return err
 }
+```
+
+Need an in-process test double or production HTTP router? `NewServer` wires every route onto `net/http.ServeMux` with atomic handler swaps and automatic `501 Not Implemented` fallbacks for unwired endpoints:
+
+```go
+srv := petstore.NewServer().
+	GetPetById(func(ctx context.Context, req petstore.GetPetByIdRequest) (petstore.GetPetByIdResponse, error) {
+		return petstore.GetPetByIdResponse{
+			Pet: petstore.Pet{ID: &req.PetId, Name: "achilles", PhotoUrls: []string{}},
+		}, nil
+	})
+
+http.ListenAndServe(":8080", srv)
+```
+
+---
+
+## OpenAPI Compatibility & Verified Real-World Corpus
+
+### Supported Specification Dialects
+
+| Input Dialect | Versions | Format | How `apic` Handles It |
+| :--- | :--- | :--- | :--- |
+| **Swagger** | `2.0` | JSON, YAML 1.2 | `apic convert -to openapi@3.2` upgrades `host`/`basePath`/`schemes`, `definitions`, `parameters`, `securityDefinitions`, `consumes`/`produces`, and `in: formData` (`type: file`) into OpenAPI `3.2.1`. |
+| **OpenAPI 3.0** | `3.0.0` – `3.0.4` | JSON, YAML 1.2 | Upgrades `nullable: true` to type unions/nullable schemas, normalizes `exclusiveMinimum`/`Maximum`, bundles local `$ref` shards, and lifts component `parameters`, `requestBodies`, `responses`, and `headers`. |
+| **OpenAPI 3.1** | `3.1.0` – `3.1.1` | JSON, YAML 1.2 | Hoists JSON Schema 2020-12 `$defs` into `#/components/schemas/`, preserves boolean schemas (`true`/`false`), handles `const` discriminators, and normalizes multi-type arrays (`["string", "null"]`). |
+| **OpenAPI 3.2** | `3.2.0` – `3.2.1` | JSON, YAML 1.2 | Native target for `apic generate`: supports HTTP `QUERY`, `additionalOperations`, `in: "querystring"`, SSE/NDJSON/JSON-Seq `itemSchema` streaming (`iter.Seq2`), and `discriminator.defaultMapping`. |
+| **External `$ref`s** | All above | Local & Remote | Local relative file `$ref`s bundle offline automatically; remote `https://` `$ref`s execute via `-remote-tool ./examples/ref.sh` with SHA-keyed caching in `.apic-cache/refs`. |
+
+### Battle-Tested Real-World API Corpus (`make smoke-corpus`)
+
+Every release runs [`examples/corpus.sh`](examples/corpus.sh), which fetches, converts, generates, `go vet`s, and `go build`s complete Go SDKs against five production specifications:
+
+| Upstream API | Source Dialect | Spec Size | Real-World Edge Cases Verified |
+| :--- | :--- | :--- | :--- |
+| **Swagger Petstore** | Swagger `2.0` YAML | ~28 KB | Legacy `definitions`, CSV/multi query slices, inline `type: file` multipart `InputFile`, `apiKey` + OAuth2 schemes |
+| **Stripe API** | OpenAPI `3.0.x` YAML | ~9.4 MB | Dotted schema identifiers (`apps.install`), deep `x-www-form-urlencoded` objects, polymorphic `*Or*` `anyOf` expansions |
+| **GitHub v3 REST API** | OpenAPI `3.1.x` YAML | ~16.1 MB | Hyphenated schema/enum names (`security-advisory-ecosystems`), YAML plain-scalar `- ` continuations, `ETag`/header bindings |
+| **OpenAI API** | OpenAPI `3.1.x` YAML | ~1.6 MB | SSE streaming (`iter.Seq2`), `int64`-overflowing numeric bounds, overlapping `oneOf`/`anyOf` unions over defined string enums |
+| **Telegram Bot API** | OpenAPI `3.2.1` JSON (`hew`) | ~400 KB | 426 schemas & 194 methods, envelope unwrapping, `attach://` nested multipart hoisting, `-components none` contract split |
+
+Run one or all corpora locally (cached under `.apic-cache/corpus/`):
+
+```bash
+./examples/corpus.sh petstore   # or: stripe | github | openai | telegram | all
+REFRESH=1 ./examples/corpus.sh  # bypass cache and re-fetch latest upstream specs
 ```
 
 ---
@@ -63,36 +176,37 @@ for ev, err := range cli.StreamTaskEvents(ctx, tasks.StreamTaskEventsRequest{}) 
 ## CLI Reference
 
 ```text
-apic spec    -format telegram/bot -in <url-or-dir> -out openapi.json [-target 3.2|3.1]
-apic upgrade -in <spec.json|yaml> -out openapi.json [-target 3.2|3.1] [-allow-remote]
-apic gen     -in <spec.json|yaml> -out apic_gen.go -pkg sdk [-components client,server,webhook|none] [-methods list] [-allow-remote]
-apic diff    [-json] [-fail-on-breaking] [-allow-remote] <old.json|yaml> <new.json|yaml>
+apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/ref.sh] [-cache-dir .apic-cache/refs] [-refresh]
+apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/ref.sh]
 apic version
 ```
 
----
-
-## Multi-Version Showcase Suite (`examples/`)
-
-Each directory under `examples/` is an isolated, offline Go module tested under `-race` via `make examples`:
-
-| Example | Spec Dialect | Features Demonstrated |
-| :--- | :--- | :--- |
-| [`examples/rest-openapi`](examples/rest-openapi) | OpenAPI `3.1.0` JSON | Baseline CRUD, Bearer auth, SSE `iter.Seq2`, nullable fields, webhook & `mockgen` |
-| [`examples/swagger2-petstore`](examples/swagger2-petstore) | Swagger `2.0` YAML | `apic upgrade` -> `apic gen`, `definitions`, CSV query slices, `apiKey` auth, typed `404` & `mockgen` |
-| [`examples/stripe-checkout`](examples/stripe-checkout) | OpenAPI `3.0.3` YAML | `application/x-www-form-urlencoded`, HTTP Basic auth, `Idempotency-Key`, typed `Request-Id` response header & `400` error |
-| [`examples/github-rest`](examples/github-rest) | OpenAPI `3.1.0` Multi-File YAML | Cross-file `./schemas/*.yaml` `$ref` bundling, `time.Time`, `ETag` response header & `-methods` tree-shaking |
-| [`examples/openai-responses`](examples/openai-responses) | OpenAPI `3.2.1` YAML | SSE `itemSchema` streaming, HTTP `QUERY` verb, `discriminator.defaultMapping` fallback & RFC 9457 `ProblemDetails` |
+| Command / Flag | Description |
+| :--- | :--- |
+| `convert -to openapi@3.2` | Required target protocol & version (`openapi@3.2` or `openapi@3.1`). Infers JSON vs. YAML output from `-out` extension (or input format when writing to `stdout`). |
+| `generate -pkg <name>` | Go package name for emitted code (default `sdk`). Strictly requires an OpenAPI `3.2.x` input document. |
+| `-components <list>` | Comma-separated runtime layers to emit: `client`, `server`, `webhook` (default: all three), or `none` for pure types + `API` interface. |
+| `-methods <list>` | Comma-separated `operationId` allowlist; tree-shakes all unreachable component schemas, unions, and auth transports. |
+| `-remote-tool <path>` | Executable invoked as `<tool> <url>` to resolve remote `$ref`s (see [`examples/ref.sh`](examples/ref.sh) for `BEARER_TOKEN` / `BASIC_AUTH` support). |
 
 ---
 
-## Verification & Quality Gates
+## Repository Examples & Quality Gates
 
-Every commit enforces zero external dependencies in `go.mod`, `gofmt` (Go 1.26), `<= 450` LOC per file, `>= 80%` statement coverage per file (`>= 85%` total), `golangci-lint` v2, and CodeQL:
+| Path | Purpose |
+| :--- | :--- |
+| [`examples/rest-openapi`](examples/rest-openapi) | Self-contained offline Go module (`make examples`) testing `apic convert` -> `apic generate`, Bearer auth, `iter.Seq2` SSE streaming, RFC 9457 errors, webhooks & `mockgen` under `-race` |
+| [`examples/corpus.sh`](examples/corpus.sh) | End-to-end real-world corpus runner (`petstore`, `stripe`, `github`, `openai`, `telegram`) |
+| [`examples/ref.sh`](examples/ref.sh) | Ready-to-use `-remote-tool` script (`curl` with optional `BEARER_TOKEN` / `BASIC_AUTH`) |
+
+Every commit is gated by `rig` (`<= 450` LOC per file, `0` external dependencies in `go.mod`, `>= 80%` statement coverage on every file / `>= 85%` overall, `golangci-lint` v2, and CodeQL):
 
 ```bash
-make pre-commit   # gofmt, zero-dep go.mod, <=450 LOC ceiling, go vet, golangci-lint
-make cover        # race-enabled per-file coverage leaderboard (>=80% gate)
-make examples     # go generate + go vet + go test -race across all 5 showcase modules
-make fuzz         # fuzz YAML, OpenAPI upgrader/diff, and Go codegen
+make pre-commit    # gofmt, zero-dep go.mod, <=450 LOC ceiling, go vet, golangci-lint
+make test          # go test -race -count=1 ./...
+make cover         # per-file race coverage leaderboard (>=80% per file, >=85% total)
+make examples      # go generate + go vet + go test -race on examples/rest-openapi
+make smoke-corpus  # convert + generate + go vet + go build across all 5 real-world APIs
+make pre-release   # full release gate (pre-commit + test + cover + examples + smoke-corpus)
+make fuzz          # fuzz YAML parser, OpenAPI upgrader/differ, and Go SDK emitter
 ```
