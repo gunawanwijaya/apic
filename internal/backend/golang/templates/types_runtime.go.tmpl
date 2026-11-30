@@ -1,8 +1,4 @@
 {{ define "types_runtime" -}}
-type _apicRuntime struct{}
-
-var _apic _apicRuntime
-
 {{- if .UsesDate }}
 // {{ .DateTypeName }} represents an RFC 3339 full-date (YYYY-MM-DD).
 type {{ .DateTypeName }} struct {
@@ -62,29 +58,29 @@ func (d *{{ .DateTypeName }}) UnmarshalText(text []byte) error {
 {{- end }}
 
 {{- if or (and .EnableServer .HasServerInt) (and .EnableClient .HasClientInt) }}
-func (_apicRuntime) parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
+func _parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
 {{- end }}
 {{- if or (and .EnableServer .HasServerFloat) (and .EnableClient .HasClientFloat) }}
-func (_apicRuntime) parseFloat64(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
+func _parseFloat64(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
 {{- end }}
 {{- if or (and .EnableServer .HasServerBool) (and .EnableClient .HasClientBool) }}
-func (_apicRuntime) parseBool(s string) (bool, error) { return strconv.ParseBool(s) }
+func _parseBool(s string) (bool, error) { return strconv.ParseBool(s) }
 {{- end }}
 {{- if or (and .EnableServer .HasServerTime) (and .EnableClient .HasClientTime) }}
-func (_apicRuntime) parseTime(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
+func _parseTime(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
 {{- end }}
 {{- if or (and .EnableServer .HasServerDate) (and .EnableClient .HasClientDate) }}
-func (_apicRuntime) parseDate(s string) ({{ .DateTypeName }}, error) {
+func _parseDate(s string) ({{ .DateTypeName }}, error) {
 	t, err := time.Parse(time.DateOnly, s)
 	return {{ .DateTypeName }}{Time: t}, err
 }
 {{- end }}
 {{- if or (and .EnableServer .HasServerBytes) (and .EnableClient .HasClientBytes) }}
-func (_apicRuntime) parseBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+func _parseBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
 {{- end }}
 
 {{- if .Envelope }}
-type _apicEnvelope struct {
+type _envelope struct {
 	OK          bool            `json:{{ printf "%q" .Envelope.OKField }}`
 	Result      json.RawMessage `json:{{ printf "%q" (printf "%s,omitzero" .Envelope.ResultField) }}`
 {{- if .Envelope.ErrorCodeField }}
@@ -117,15 +113,17 @@ func (f *InputFile) UnmarshalJSON(data []byte) error {
 }
 
 {{- if and .EnableClient .HasUpload }}
-type _apicUploadPart struct {
+func (f InputFile) _hasUpload() bool { return f.Reader != nil }
+{{- end }}
+
+{{- if and .EnableClient .HasHoistUpload }}
+type _uploadPart struct {
 	fieldName string
 	filename  string
 	reader    io.Reader
 }
 
-func (f InputFile) _hasUpload() bool { return f.Reader != nil }
-
-func (f InputFile) _hoistUpload(parts *[]_apicUploadPart) InputFile {
+func (f InputFile) _hoistUpload(parts *[]_uploadPart) InputFile {
 	if f.Reader == nil {
 		return f
 	}
@@ -134,7 +132,7 @@ func (f InputFile) _hoistUpload(parts *[]_apicUploadPart) InputFile {
 	if name == "" {
 		name = id
 	}
-	*parts = append(*parts, _apicUploadPart{fieldName: id, filename: name, reader: f.Reader})
+	*parts = append(*parts, _uploadPart{fieldName: id, filename: name, reader: f.Reader})
 	return InputFile{Filename: "attach://" + id}
 }
 {{- end }}
@@ -168,9 +166,9 @@ func (e *APIError) Error() string {
 }
 
 {{- if .HasTypedErrors }}
-type _apicStatusError interface {
+type _statusError interface {
 	error
-	_apicStatusInfo() (int, string, any)
+	_statusInfo() (int, string, any)
 }
 
 // StatusError represents a typed non-2xx HTTP error response (including RFC 9457 Problem Details).
@@ -217,7 +215,7 @@ func (e *StatusError[T]) Unwrap() error {
 	}
 }
 
-func (e *StatusError[T]) _apicStatusInfo() (int, string, any) {
+func (e *StatusError[T]) _statusInfo() (int, string, any) {
 	ct := e.ContentType
 	if ct == "" {
 		ct = "application/json"

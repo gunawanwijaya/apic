@@ -183,6 +183,23 @@ func (p paramView) FormatValue(expr string) string {
 	}
 }
 
+func (p paramView) FormatFunc() string {
+	switch {
+	case p.IsDate:
+		return "_fmtDate"
+	case p.ScalarType == "int64":
+		return "_fmtInt64"
+	case p.ScalarType == "float64":
+		return "_fmtFloat64"
+	case p.ScalarType == "bool":
+		return "strconv.FormatBool"
+	case p.ScalarType == "time.Time":
+		return "_fmtTime"
+	default:
+		return ""
+	}
+}
+
 func (p paramView) FormatPathValue(expr string) string {
 	if p.ScalarType == "string" {
 		return fmt.Sprintf("url.PathEscape(%s)", p.scalarExpr(expr))
@@ -203,17 +220,17 @@ func (p paramView) WrapParsed(expr string) string {
 func (p paramView) ParseHelper() string {
 	switch {
 	case p.IsBytes:
-		return "_apic.parseBase64"
+		return "_parseBase64"
 	case p.IsDate:
-		return "_apic.parseDate"
+		return "_parseDate"
 	case p.ScalarType == "int64":
-		return "_apic.parseInt64"
+		return "_parseInt64"
 	case p.ScalarType == "float64":
-		return "_apic.parseFloat64"
+		return "_parseFloat64"
 	case p.ScalarType == "bool":
-		return "_apic.parseBool"
+		return "_parseBool"
 	case p.ScalarType == "time.Time":
-		return "_apic.parseTime"
+		return "_parseTime"
 	default:
 		return ""
 	}
@@ -228,11 +245,11 @@ type queryStringView struct {
 }
 
 type errorCaseView struct {
-	StatusCode  int    // exact HTTP code (e.g. 400, 404, 422); 0 for range/default
-	RangeClass  int    // 4 for 4XX, 5 for 5XX; 0 otherwise
-	IsDefault   bool   // true for "default"
-	GoType      string // e.g. "ValidationError", "ProblemDetails", "CreateUser422Error"
-	ContentType string // "application/problem+json" or "application/json"
+	StatusCode  int
+	RangeClass  int
+	IsDefault   bool
+	GoType      string
+	ContentType string
 }
 
 type errorDecoderView struct {
@@ -240,73 +257,6 @@ type errorDecoderView struct {
 	ExactErrors  []errorCaseView
 	RangeErrors  []errorCaseView
 	DefaultError *errorCaseView
-}
-
-type serverRouteFlags struct {
-	HasStdRoute              bool
-	HasUploadRoute           bool
-	HasEmptyStdRoute         bool
-	HasServerJSONBody        bool
-	HasServerQuery           bool
-	HasServerPathStr         bool
-	HasServerPathStrEnum     bool
-	HasServerQueryReqStr     bool
-	HasServerQueryReqStrEnum bool
-	HasServerQueryOptStr     bool
-	HasServerQueryOptStrEnum bool
-	HasServerQueryReq        bool
-	HasServerQueryOpt        bool
-}
-
-func inspectServerRoutes(methods []methodView) serverRouteFlags {
-	var f serverRouteFlags
-	for _, m := range methods {
-		if m.StreamMode == "" && !m.ResponseBinary {
-			if m.HasUpload {
-				f.HasUploadRoute = true
-			} else {
-				f.HasStdRoute = true
-				if m.ResponseEmpty && len(m.ResponseHeaders) == 0 {
-					f.HasEmptyStdRoute = true
-				}
-			}
-		}
-		if m.HasBody && !m.TextBody && !m.FormBody && !m.HasUpload {
-			f.HasServerJSONBody = true
-		}
-		if len(m.QueryParams) > 0 || m.QueryString != nil {
-			f.HasServerQuery = true
-		}
-		for _, p := range m.PathParams {
-			if p.ScalarType == "string" {
-				if p.ElemType == "string" {
-					f.HasServerPathStr = true
-				} else {
-					f.HasServerPathStrEnum = true
-				}
-			}
-		}
-		for _, p := range m.QueryParams {
-			if p.IsSlice {
-				continue
-			}
-			switch {
-			case p.Required && p.ScalarType == "string" && p.ElemType == "string":
-				f.HasServerQueryReqStr = true
-			case p.Required && p.ScalarType == "string":
-				f.HasServerQueryReqStrEnum = true
-			case !p.Required && p.ScalarType == "string" && p.ElemType == "string":
-				f.HasServerQueryOptStr = true
-			case !p.Required && p.ScalarType == "string":
-				f.HasServerQueryOptStrEnum = true
-			case p.Required && !p.IsBytes && p.ElemType == p.ScalarType:
-				f.HasServerQueryReq = true
-			case !p.Required && !p.IsBytes && p.ElemType == p.ScalarType:
-				f.HasServerQueryOpt = true
-			}
-		}
-	}
-	return f
 }
 
 type methodView struct {
@@ -317,6 +267,7 @@ type methodView struct {
 	Doc                    string
 	SuccessStatus          int
 	HasBody                bool
+	BodyField              string
 	FormBody               bool
 	EncodeFormBody         string
 	DecodeFormBody         string
@@ -365,7 +316,13 @@ func (m methodView) NeedsDirectQueryVar() bool {
 		return true
 	}
 	for _, p := range m.QueryParams {
-		if p.IsSlice || p.IsBytes || (p.ScalarType != "string" && p.ElemType != p.ScalarType) {
+		if p.IsSlice {
+			if p.ExplodeFalse || p.ScalarType != "string" {
+				return true
+			}
+			continue
+		}
+		if p.IsBytes || (p.ScalarType != "string" && p.ElemType != p.ScalarType) {
 			return true
 		}
 	}

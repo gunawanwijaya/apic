@@ -45,12 +45,12 @@ func NewClient(hc *http.Client) *Client {
 	}
 }
 
-func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path string, hdrs http.Header, payload any) (*http.Request, error) {
+func _newRequest(ctx context.Context, c *Client, method, path string, hdrs http.Header, payload any) (*http.Request, error) {
 	base := strings.TrimRight(c.BaseURL, "/")
 	if base == "" {
 		base = {{ printf "%q" .ServerSpec.DefaultBaseURL }}
 	}
-	body, contentType, err := _apic.encodeClientPayload(payload)
+	body, contentType, err := _encodeClientPayload(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
 	}
@@ -93,7 +93,7 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path stri
 }
 
 {{- if .HasTypedErrors }}
-func _apicDecodeStatusError[T any](status int, ct string, raw []byte) error {
+func _decodeStatusError[T any](status int, ct string, raw []byte) error {
 	var body T
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 {
@@ -115,7 +115,7 @@ func {{ .FuncName }}(status int, ct string, raw []byte) error {
 	switch status {
 {{- range .ExactErrors }}
 	case {{ .StatusCode }}:
-		return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+		return _decodeStatusError[{{ .GoType }}](status, ct, raw)
 {{- end }}
 	}
 {{- end }}
@@ -123,12 +123,12 @@ func {{ .FuncName }}(status int, ct string, raw []byte) error {
 	switch status / 100 {
 {{- range .RangeErrors }}
 	case {{ .RangeClass }}:
-		return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+		return _decodeStatusError[{{ .GoType }}](status, ct, raw)
 {{- end }}
 	}
 {{- end }}
 {{- if .DefaultError }}
-	return _apicDecodeStatusError[{{ .DefaultError.GoType }}](status, ct, raw)
+	return _decodeStatusError[{{ .DefaultError.GoType }}](status, ct, raw)
 {{- else }}
 	return nil
 {{- end }}
@@ -136,14 +136,14 @@ func {{ .FuncName }}(status int, ct string, raw []byte) error {
 {{- end }}
 {{- end }}
 
-func (_apicRuntime) decodeResponse(resp *http.Response{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ([]byte, error) {
+func _decodeResponse(resp *http.Response{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ([]byte, error) {
 	defer resp.Body.Close()
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, err
 	}
 {{- if .Envelope }}
-	var env _apicEnvelope
+	var env _envelope
 	if err := json.Unmarshal(rawResp, &env); err != nil {
 		return nil, fmt.Errorf("decode envelope (HTTP %d): %w", resp.StatusCode, err)
 	}
@@ -189,8 +189,8 @@ func (_apicRuntime) decodeResponse(resp *http.Response{{ if .HasTypedErrors }}, 
 {{- end }}
 }
 
-func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ({{ if .HasRespHeaders }}http.Header, {{ end }}error) {
-	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
+func _call(ctx context.Context, c *Client, method, path string, hdrs http.Header, req, dst any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ({{ if .HasRespHeaders }}http.Header, {{ end }}error) {
+	httpReq, err := _newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
@@ -202,7 +202,7 @@ func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hd
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
-	raw, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
+	raw, err := _decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
 	if err != nil {
 		return {{ if .HasRespHeaders }}nil, {{ end }}err
 	}
@@ -215,8 +215,8 @@ func (_apicRuntime) call(ctx context.Context, c *Client, method, path string, hd
 }
 
 {{- if .HasTextResp }}
-func (_apicRuntime) callText(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
-	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
+func _callText(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
+	httpReq, err := _newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}
@@ -228,11 +228,81 @@ func (_apicRuntime) callText(ctx context.Context, c *Client, method, path string
 	if err != nil {
 		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}
-	raw, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
+	raw, err := _decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
 	if err != nil {
 		return ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}
 	return string(raw){{ if .HasRespHeaders }}, resp.Header{{ end }}, nil
+}
+{{- end }}
+{{- if .ClientParams.HasFmtInt64 }}
+func _fmtInt64(v int64) string { return strconv.FormatInt(v, 10) }
+{{- end }}
+{{- if .ClientParams.HasFmtFloat64 }}
+func _fmtFloat64(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+{{- end }}
+{{- if .ClientParams.HasFmtTime }}
+func _fmtTime(v time.Time) string { return v.Format(time.RFC3339Nano) }
+{{- end }}
+{{- if .ClientParams.HasFmtDate }}
+func _fmtDate(v {{ .DateTypeName }}) string { return v.Format(time.DateOnly) }
+{{- end }}
+{{- if .ClientParams.HasQOptStr }}
+func _qOptStr[T ~string](q url.Values, k string, v *T) {
+	if v != nil {
+		q.Set(k, string(*v))
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasQOpt }}
+func _qOpt[T any](q url.Values, k string, v *T, fn func(T) string) {
+	if v != nil {
+		q.Set(k, fn(*v))
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasQAddStrs }}
+func _qAddStrs[T ~string](q url.Values, k string, vs []T) {
+	for _, v := range vs {
+		q.Add(k, string(v))
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasQJoinStrs }}
+func _qJoinStrs[T ~string](q url.Values, k, sep string, vs []T) {
+	if len(vs) == 0 {
+		return
+	}
+	s := make([]string, len(vs))
+	for i, v := range vs {
+		s[i] = string(v)
+	}
+	q.Set(k, strings.Join(s, sep))
+}
+{{- end }}
+{{- if .ClientParams.HasQOptJSON }}
+func _qOptJSON[T any](q url.Values, k string, v *T) {
+	if v != nil {
+		if raw, err := json.Marshal(v); err == nil {
+			q.Set(k, string(raw))
+		}
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasQSliceJSON }}
+func _qSliceJSON[T any](q url.Values, k string, vs []T) {
+	if len(vs) > 0 {
+		if raw, err := json.Marshal(vs); err == nil {
+			q.Set(k, string(raw))
+		}
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasHOptStr }}
+func _hOptStr[T ~string](h http.Header, k string, v *T) {
+	if v != nil {
+		h.Set(k, string(*v))
+	}
 }
 {{- end }}
 {{- end }}

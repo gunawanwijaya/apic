@@ -161,6 +161,31 @@ func (e *emitter) buildQueryStringBinding(
 	return qsView, reqField, nil, nil
 }
 
+func (e *emitter) formOptFormatFunc(goType string) (string, bool) {
+	switch goType {
+	case "int64":
+		e.hasFormInt = true
+		return "_fmtInt64", true
+	case "float64":
+		e.hasFormFloat = true
+		return "_fmtFloat64", true
+	case "bool":
+		e.hasFormBool = true
+		return "strconv.FormatBool", true
+	case "time.Time":
+		e.hasFormTime = true
+		e.usesTime = true
+		return "_fmtTime", true
+	}
+	if e.isDateType(goType) {
+		e.hasFormDate = true
+		e.usesDate = true
+		e.usesTime = true
+		return "_fmtDate", true
+	}
+	return "", false
+}
+
 func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, wireName, goType, indent string) {
 	if goType == "[]byte" {
 		e.hasFormBytes = true
@@ -179,6 +204,14 @@ func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, 
 	}
 
 	if elemType, isSlice := strings.CutPrefix(goType, "[]"); isSlice {
+		if elemType == "string" {
+			writeLine(b, fmt.Sprintf("%s_qAddStrs(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
+			return
+		}
+		if sc, ok := e.enumScalarType(elemType); ok && sc == "string" {
+			writeLine(b, fmt.Sprintf("%s_qAddStrs(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
+			return
+		}
 		if fmtExpr, ok := e.formFormatScalar("item", elemType); ok {
 			writeLine(b, fmt.Sprintf("%sfor _, item := range %s {", indent, fieldExpr))
 			writeLine(b, fmt.Sprintf("%s\t%s.Add(%q, %s)", indent, valuesVar, wireName, fmtExpr))
@@ -186,15 +219,23 @@ func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, 
 			return
 		}
 		e.hasFormJSON = true
-		writeLine(b, fmt.Sprintf("%sif len(%s) > 0 {", indent, fieldExpr))
-		writeLine(b, fmt.Sprintf("%s\tif raw, err := json.Marshal(%s); err == nil {", indent, fieldExpr))
-		writeLine(b, fmt.Sprintf("%s\t\t%s.Set(%q, string(raw))", indent, valuesVar, wireName))
-		writeLine(b, indent+"\t}")
-		writeLine(b, indent+"}")
+		writeLine(b, fmt.Sprintf("%s_qSliceJSON(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
 		return
 	}
 
 	if innerType, isPtr := strings.CutPrefix(goType, "*"); isPtr {
+		if innerType == "string" {
+			writeLine(b, fmt.Sprintf("%s_qOptStr(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
+			return
+		}
+		if sc, ok := e.enumScalarType(innerType); ok && sc == "string" {
+			writeLine(b, fmt.Sprintf("%s_qOptStr(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
+			return
+		}
+		if fn, ok := e.formOptFormatFunc(innerType); ok {
+			writeLine(b, fmt.Sprintf("%s_qOpt(%s, %q, %s, %s)", indent, valuesVar, wireName, fieldExpr, fn))
+			return
+		}
 		if fmtExpr, ok := e.formFormatScalar("*"+fieldExpr, innerType); ok {
 			writeLine(b, fmt.Sprintf("%sif %s != nil {", indent, fieldExpr))
 			writeLine(b, fmt.Sprintf("%s\t%s.Set(%q, %s)", indent, valuesVar, wireName, fmtExpr))
@@ -202,11 +243,7 @@ func (e *emitter) emitFormEncodeField(b *strings.Builder, valuesVar, fieldExpr, 
 			return
 		}
 		e.hasFormJSON = true
-		writeLine(b, fmt.Sprintf("%sif %s != nil {", indent, fieldExpr))
-		writeLine(b, fmt.Sprintf("%s\tif raw, err := json.Marshal(%s); err == nil {", indent, fieldExpr))
-		writeLine(b, fmt.Sprintf("%s\t\t%s.Set(%q, string(raw))", indent, valuesVar, wireName))
-		writeLine(b, indent+"\t}")
-		writeLine(b, indent+"}")
+		writeLine(b, fmt.Sprintf("%s_qOptJSON(%s, %q, %s)", indent, valuesVar, wireName, fieldExpr))
 		return
 	}
 
@@ -233,7 +270,7 @@ func (e *emitter) emitFormDecodeField(b *strings.Builder, valuesVar, fieldExpr, 
 		e.hasFormBytes = true
 		e.usesBytes = true
 		writeLine(b, fmt.Sprintf("%sif %s.Has(%q) {", indent, valuesVar, wireName))
-		writeLine(b, fmt.Sprintf("%s\trawV, err := _apic.parseBase64(%s.Get(%q))", indent, valuesVar, wireName))
+		writeLine(b, fmt.Sprintf("%s\trawV, err := _parseBase64(%s.Get(%q))", indent, valuesVar, wireName))
 		writeLine(b, indent+"\tif err != nil {")
 		writeLine(b, fmt.Sprintf("%s\t\treturn fmt.Errorf(%q, err)", indent, "invalid form field "+wireName+": %w"))
 		writeLine(b, indent+"\t}")
@@ -279,26 +316,27 @@ func (e *emitter) emitFormDecodeField(b *strings.Builder, valuesVar, fieldExpr, 
 			return
 		}
 		e.hasFormJSON = true
-		writeLine(b, fmt.Sprintf("%sif %s.Has(%q) {", indent, valuesVar, wireName))
-		writeLine(b, fmt.Sprintf("%s\tif err := json.Unmarshal([]byte(%s.Get(%q)), &%s); err != nil {", indent, valuesVar, wireName, fieldExpr))
-		writeLine(b, fmt.Sprintf("%s\t\treturn fmt.Errorf(%q, err)", indent, "invalid form field "+wireName+": %w"))
-		writeLine(b, indent+"\t}")
+		writeLine(b, fmt.Sprintf("%sif err := _formJSON(%s, %q, &%s); err != nil {", indent, valuesVar, wireName, fieldExpr))
+		writeLine(b, indent+"\treturn err")
 		writeLine(b, indent+"}")
 		return
 	}
 
 	innerType, isPtr := strings.CutPrefix(goType, "*")
 	if helper, scalar, ok := e.formParseScalar(innerType); ok {
+		if isPtr && helper == "" {
+			writeLine(b, fmt.Sprintf("%s_formOptStr(%s, %q, &%s)", indent, valuesVar, wireName, fieldExpr))
+			return
+		}
+		if isPtr && helper != "" && innerType == scalar {
+			writeLine(b, fmt.Sprintf("%sif err := _formOpt(%s, %q, %s, &%s); err != nil {", indent, valuesVar, wireName, helper, fieldExpr))
+			writeLine(b, indent+"\treturn err")
+			writeLine(b, indent+"}")
+			return
+		}
 		writeLine(b, fmt.Sprintf("%sif %s.Has(%q) {", indent, valuesVar, wireName))
 		if helper == "" {
-			if isPtr {
-				if innerType == "string" {
-					writeLine(b, fmt.Sprintf("%s\tval := %s.Get(%q)", indent, valuesVar, wireName))
-				} else {
-					writeLine(b, fmt.Sprintf("%s\tval := %s(%s.Get(%q))", indent, innerType, valuesVar, wireName))
-				}
-				writeLine(b, fmt.Sprintf("%s\t%s = &val", indent, fieldExpr))
-			} else if innerType == "string" {
+			if innerType == "string" {
 				writeLine(b, fmt.Sprintf("%s\t%s = %s.Get(%q)", indent, fieldExpr, valuesVar, wireName))
 			} else {
 				writeLine(b, fmt.Sprintf("%s\t%s = %s(%s.Get(%q))", indent, fieldExpr, innerType, valuesVar, wireName))
@@ -324,10 +362,8 @@ func (e *emitter) emitFormDecodeField(b *strings.Builder, valuesVar, fieldExpr, 
 	}
 
 	e.hasFormJSON = true
-	writeLine(b, fmt.Sprintf("%sif %s.Has(%q) {", indent, valuesVar, wireName))
-	writeLine(b, fmt.Sprintf("%s\tif err := json.Unmarshal([]byte(%s.Get(%q)), &%s); err != nil {", indent, valuesVar, wireName, fieldExpr))
-	writeLine(b, fmt.Sprintf("%s\t\treturn fmt.Errorf(%q, err)", indent, "invalid form field "+wireName+": %w"))
-	writeLine(b, indent+"\t}")
+	writeLine(b, fmt.Sprintf("%sif err := _formJSON(%s, %q, &%s); err != nil {", indent, valuesVar, wireName, fieldExpr))
+	writeLine(b, indent+"\treturn err")
 	writeLine(b, indent+"}")
 }
 
@@ -375,32 +411,32 @@ func (e *emitter) formParseScalar(goType string) (helper, scalar string, ok bool
 		return "", "string", true
 	case "int64":
 		e.hasFormInt = true
-		return "_apic.parseInt64", "int64", true
+		return "_parseInt64", "int64", true
 	case "float64":
 		e.hasFormFloat = true
-		return "_apic.parseFloat64", "float64", true
+		return "_parseFloat64", "float64", true
 	case "bool":
 		e.hasFormBool = true
-		return "_apic.parseBool", "bool", true
+		return "_parseBool", "bool", true
 	case "time.Time":
 		e.hasFormTime = true
 		e.usesTime = true
-		return "_apic.parseTime", "time.Time", true
+		return "_parseTime", "time.Time", true
 	case "[]byte":
 		e.hasFormBytes = true
 		e.usesBytes = true
-		return "_apic.parseBase64", "[]byte", true
+		return "_parseBase64", "[]byte", true
 	}
 	if e.isDateType(goType) {
 		e.hasFormDate = true
 		e.usesDate = true
 		e.usesTime = true
-		return "_apic.parseDate", goType, true
+		return "_parseDate", goType, true
 	}
 	if sc, isEnum := e.enumScalarType(goType); isEnum {
 		if sc == "int64" {
 			e.hasFormInt = true
-			return "_apic.parseInt64", "int64", true
+			return "_parseInt64", "int64", true
 		}
 		return "", "string", true
 	}

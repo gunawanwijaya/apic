@@ -50,7 +50,7 @@ func (u {{ $iu.Name }}) _directUpload() (InputFile, bool) {
 }
 {{- end }}
 
-func (u {{ $iu.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ $iu.Name }} {
+func (u {{ $iu.Name }}) _hoistUpload(parts *[]_uploadPart) {{ $iu.Name }} {
 {{ $iu.HoistBody }}
 }
 {{- end }}

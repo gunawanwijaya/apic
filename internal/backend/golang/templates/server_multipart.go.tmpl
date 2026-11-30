@@ -1,16 +1,16 @@
 {{ define "server_multipart" -}}
 {{- if and .EnableServer .HasUpload }}
-type _apicMultipartRequest interface {
-	_decodeMultipart(mp *_apicMultipartFiles) error
+type _multipartRequest interface {
+	_decodeMultipart(mp *_multipartFiles) error
 }
 
-type _apicMultipartFiles struct {
+type _multipartFiles struct {
 	form    *multipart.Form
 	closers []io.Closer
 	err     error
 }
 
-func (m *_apicMultipartFiles) val(field string) (string, bool) {
+func (m *_multipartFiles) val(field string) (string, bool) {
 	if m.form == nil {
 		return "", false
 	}
@@ -21,7 +21,7 @@ func (m *_apicMultipartFiles) val(field string) (string, bool) {
 	return vals[0], true
 }
 
-func (m *_apicMultipartFiles) openAttachment(field string) (InputFile, bool) {
+func (m *_multipartFiles) openAttachment(field string) (InputFile, bool) {
 	if m.form == nil {
 		return InputFile{}, false
 	}
@@ -40,7 +40,7 @@ func (m *_apicMultipartFiles) openAttachment(field string) (InputFile, bool) {
 	return InputFile{Filename: fhs[0].Filename, Reader: rc}, true
 }
 
-func (m *_apicMultipartFiles) closeAll() {
+func (m *_multipartFiles) closeAll() {
 	for _, c := range m.closers {
 		_ = c.Close()
 	}
@@ -49,23 +49,24 @@ func (m *_apicMultipartFiles) closeAll() {
 	}
 }
 
-func (_apicRuntime) decodeUploadRequest(r *http.Request, dst _apicMultipartRequest) (func(), error) {
+func _decodeUploadRequest(r *http.Request, dst _multipartRequest) (func(), error) {
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			return func() {}, err
 		}
-		mp := &_apicMultipartFiles{form: r.MultipartForm}
+		mp := &_multipartFiles{form: r.MultipartForm}
 		if err := dst._decodeMultipart(mp); err != nil {
 			mp.closeAll()
 			return func() {}, err
 		}
 		return mp.closeAll, nil
 	}
-	return func() {}, _apic.decodeServerRequest(r, dst)
+	return func() {}, _decodeServerRequest(r, dst)
 }
 
-func (_apicRuntime) unmarshalMultipartJSON(raw string, dst any) error {
+{{- if .HasServerMultipartJSON }}
+func _unmarshalMultipartJSON(raw string, dst any) error {
 	err := json.Unmarshal([]byte(raw), dst)
 	if err == nil {
 		return nil
@@ -79,5 +80,6 @@ func (_apicRuntime) unmarshalMultipartJSON(raw string, dst any) error {
 	}
 	return err
 }
+{{- end }}
 {{- end }}
 {{- end }}

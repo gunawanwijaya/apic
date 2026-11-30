@@ -16,7 +16,7 @@ func (r {{ .RequestType }}) _writeMultipart(mw *multipart.Writer) error {
 }
 {{- end }}
 {{- if $.EnableServer }}
-func (r *{{ .RequestType }}) _decodeMultipart(mp *_apicMultipartFiles) error {
+func (r *{{ .RequestType }}) _decodeMultipart(mp *_multipartFiles) error {
 {{ .DecodeMultipartBody }}
 }
 {{- end }}

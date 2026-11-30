@@ -24,56 +24,61 @@ type Options struct {
 }
 
 type templateData struct {
-	Title              string
-	Version            string
-	SourceSHA          string
-	Package            string
-	Imports            []string
-	ServerSpec         serverSpecView
-	SecuritySchemes    []securitySchemeView
-	HasServerAuth      bool
-	Envelope           *envelopeView
-	UsesDate           bool
-	DateTypeName       string
-	HasServerInt       bool
-	HasServerFloat     bool
-	HasServerBool      bool
-	HasServerTime      bool
-	HasServerDate      bool
-	HasServerBytes     bool
-	HasClientInt       bool
-	HasClientFloat     bool
-	HasClientBool      bool
-	HasClientTime      bool
-	HasClientDate      bool
-	HasClientBytes     bool
-	HasRespHeaders     bool
-	HasTypedErrors     bool
-	UsesBuiltinProblem bool
-	ProblemTypeName    string
-	HasFormBody        bool
-	HasTextBody        bool
-	HasTextResp        bool
-	HasFileType        bool
-	HasUpload          bool
-	HasRefUnion        bool
-	HasDiscUnion       bool
-	HasOverlap         bool
-	HasWebhookSecret   bool
-	HasStream          bool
-	HasSSE             bool
-	HasNDJSON          bool
-	HasJSONSeq         bool
-	HasBinaryResp      bool
-	EnableClient       bool
-	EnableServer       bool
-	EnableWebhook      bool
-	ServerRoutes       serverRouteFlags
-	ErrorDecoders      []errorDecoderView
-	Schemas            []schemaView
-	InlineUnions       []inlineUnionView
-	Methods            []methodView
-	Webhooks           []webhookView
+	Title                  string
+	Version                string
+	Summary                string
+	SourceSHA              string
+	Package                string
+	Imports                []string
+	ServerSpec             serverSpecView
+	SecuritySchemes        []securitySchemeView
+	HasServerAuth          bool
+	Envelope               *envelopeView
+	UsesDate               bool
+	DateTypeName           string
+	HasServerInt           bool
+	HasServerFloat         bool
+	HasServerBool          bool
+	HasServerTime          bool
+	HasServerDate          bool
+	HasServerBytes         bool
+	HasClientInt           bool
+	HasClientFloat         bool
+	HasClientBool          bool
+	HasClientTime          bool
+	HasClientDate          bool
+	HasClientBytes         bool
+	HasRespHeaders         bool
+	HasTypedErrors         bool
+	UsesBuiltinProblem     bool
+	ProblemTypeName        string
+	HasFormBody            bool
+	HasTextBody            bool
+	HasTextResp            bool
+	HasFileType            bool
+	HasUpload              bool
+	HasHoistUpload         bool
+	HasMultipartJSON       bool
+	HasServerMultipartJSON bool
+	HasRefUnion            bool
+	HasDiscUnion           bool
+	HasOverlap             bool
+	HasWebhookSecret       bool
+	HasStream              bool
+	HasSSE                 bool
+	HasNDJSON              bool
+	HasJSONSeq             bool
+	HasBinaryResp          bool
+	EnableClient           bool
+	EnableServer           bool
+	EnableWebhook          bool
+	ClientParams           clientParamFlags
+	ServerRoutes           serverRouteFlags
+	ErrorDecoders          []errorDecoderView
+	Schemas                []schemaView
+	InlineUnions           []inlineUnionView
+	Methods                []methodView
+	Webhooks               []webhookView
 }
 
 // Generate compiles any normalized OpenAPI Document into a single gofmt-formatted Go source file.
@@ -105,6 +110,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
 	errorDecoders := dedupErrorDecoders(methods)
+	cliParams := inspectClientParams(methods)
 	srvRoutes := inspectServerRoutes(methods)
 	hasStream := e.hasSSE || e.hasNDJSON || e.hasJSONSeq
 
@@ -112,6 +118,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	for _, iu := range e.inlineOrder {
 		inlineUnions = append(inlineUnions, *iu)
 	}
+	hasHoistUpload, hasMultipartJSON, hasServerMultipartJSON := inspectMultipartUsage(schemas, inlineUnions, methods)
 
 	hasFileType := e.usesFileType || hasUpload
 	if !hasFileType && filteredDoc.Components != nil {
@@ -174,6 +181,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	data := templateData{
 		Title:     filteredDoc.Info.Title,
 		Version:   filteredDoc.Info.Version,
+		Summary:   cleanDoc(filteredDoc.Info.Summary),
 		SourceSHA: filteredDoc.XSourceSHA,
 		Package:   opts.Package,
 		Imports: computeImports(
@@ -184,51 +192,55 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 			needsServerStrings, hasWebhookSecret, e.usesRawJSON, e.needsNetURL,
 			needsClientStrconv, needsServerStrconv, needsClientBase64, needsServerBase64,
 		),
-		ServerSpec:         srvSpec,
-		SecuritySchemes:    securitySchemes,
-		HasServerAuth:      hasServerAuth,
-		Envelope:           env,
-		UsesDate:           e.usesDate,
-		DateTypeName:       e.dateTypeName,
-		HasServerInt:       hasServerInt,
-		HasServerFloat:     hasServerFloat,
-		HasServerBool:      hasServerBool,
-		HasServerTime:      hasServerTime,
-		HasServerDate:      hasServerDate,
-		HasServerBytes:     hasServerBytes,
-		HasClientInt:       hasClientInt,
-		HasClientFloat:     hasClientFloat,
-		HasClientBool:      hasClientBool,
-		HasClientTime:      hasClientTime,
-		HasClientDate:      hasClientDate,
-		HasClientBytes:     hasClientBytes,
-		HasRespHeaders:     e.hasRespHeaders,
-		HasTypedErrors:     e.hasTypedErrors,
-		UsesBuiltinProblem: e.usesBuiltinProblem,
-		ProblemTypeName:    e.problemTypeName,
-		HasFormBody:        e.hasFormBody,
-		HasTextBody:        e.hasTextBody,
-		HasTextResp:        e.hasTextResp,
-		HasFileType:        hasFileType,
-		HasUpload:          hasUpload,
-		HasRefUnion:        hasRefUnion,
-		HasDiscUnion:       hasDisc,
-		HasOverlap:         hasOverlap,
-		HasWebhookSecret:   hasWebhookSecret,
-		HasStream:          hasStream,
-		HasSSE:             e.hasSSE,
-		HasNDJSON:          e.hasNDJSON,
-		HasJSONSeq:         e.hasJSONSeq,
-		HasBinaryResp:      e.hasBinaryResp,
-		EnableClient:       enableClient,
-		EnableServer:       enableServer,
-		EnableWebhook:      enableWebhook,
-		ServerRoutes:       srvRoutes,
-		ErrorDecoders:      errorDecoders,
-		Schemas:            schemas,
-		InlineUnions:       inlineUnions,
-		Methods:            methods,
-		Webhooks:           webhooks,
+		ServerSpec:             srvSpec,
+		SecuritySchemes:        securitySchemes,
+		HasServerAuth:          hasServerAuth,
+		Envelope:               env,
+		UsesDate:               e.usesDate,
+		DateTypeName:           e.dateTypeName,
+		HasServerInt:           hasServerInt,
+		HasServerFloat:         hasServerFloat,
+		HasServerBool:          hasServerBool,
+		HasServerTime:          hasServerTime,
+		HasServerDate:          hasServerDate,
+		HasServerBytes:         hasServerBytes,
+		HasClientInt:           hasClientInt,
+		HasClientFloat:         hasClientFloat,
+		HasClientBool:          hasClientBool,
+		HasClientTime:          hasClientTime,
+		HasClientDate:          hasClientDate,
+		HasClientBytes:         hasClientBytes,
+		HasRespHeaders:         e.hasRespHeaders,
+		HasTypedErrors:         e.hasTypedErrors,
+		UsesBuiltinProblem:     e.usesBuiltinProblem,
+		ProblemTypeName:        e.problemTypeName,
+		HasFormBody:            e.hasFormBody,
+		HasTextBody:            e.hasTextBody,
+		HasTextResp:            e.hasTextResp,
+		HasFileType:            hasFileType,
+		HasUpload:              hasUpload,
+		HasHoistUpload:         hasHoistUpload,
+		HasMultipartJSON:       hasMultipartJSON,
+		HasServerMultipartJSON: hasServerMultipartJSON,
+		HasRefUnion:            hasRefUnion,
+		HasDiscUnion:           hasDisc,
+		HasOverlap:             hasOverlap,
+		HasWebhookSecret:       hasWebhookSecret,
+		HasStream:              hasStream,
+		HasSSE:                 e.hasSSE,
+		HasNDJSON:              e.hasNDJSON,
+		HasJSONSeq:             e.hasJSONSeq,
+		HasBinaryResp:          e.hasBinaryResp,
+		EnableClient:           enableClient,
+		EnableServer:           enableServer,
+		EnableWebhook:          enableWebhook,
+		ClientParams:           cliParams,
+		ServerRoutes:           srvRoutes,
+		ErrorDecoders:          errorDecoders,
+		Schemas:                schemas,
+		InlineUnions:           inlineUnions,
+		Methods:                methods,
+		Webhooks:               webhooks,
 	}
 
 	var raw bytes.Buffer
@@ -241,6 +253,35 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		return nil, fmt.Errorf("gofmt generated source: %w\n--- raw source ---\n%s", err, formatSourceSnippet(raw.String(), err, 100))
 	}
 	return formatted, nil
+}
+
+func inspectMultipartUsage(schemas []schemaView, inlines []inlineUnionView, methods []methodView) (hasHoist, hasClientJSON, hasServerJSON bool) {
+	for _, s := range schemas {
+		if (s.Struct != nil && s.Struct.HasFile) || (s.Union != nil && s.Union.HasFile) {
+			hasHoist = true
+			break
+		}
+	}
+	if !hasHoist {
+		for _, iu := range inlines {
+			if iu.HasFile {
+				hasHoist = true
+				break
+			}
+		}
+	}
+	for _, m := range methods {
+		if !hasHoist && (strings.Contains(m.WriteMultipartBody, "_hoistUpload") || strings.Contains(m.WriteMultipartBody, "_uploadPart")) {
+			hasHoist = true
+		}
+		if !hasClientJSON && strings.Contains(m.WriteMultipartBody, "_writeMultipartJSON") {
+			hasClientJSON = true
+		}
+		if !hasServerJSON && strings.Contains(m.DecodeMultipartBody, "_unmarshalMultipartJSON") {
+			hasServerJSON = true
+		}
+	}
+	return hasHoist, hasClientJSON, hasServerJSON
 }
 
 func formatSourceSnippet(src string, err error, maxLines int) string {

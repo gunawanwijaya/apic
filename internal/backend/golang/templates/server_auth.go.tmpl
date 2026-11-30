@@ -13,7 +13,7 @@ type AuthCredentials struct {
 {{- end }}
 }
 
-func (_apicRuntime) authenticate(s *_apicServer, r *http.Request, opID string, allowed []string) (*http.Request, error) {
+func _authenticate(s *_server, r *http.Request, opID string, allowed []string) (*http.Request, error) {
 	if s.auth == nil {
 		return r, nil
 	}

@@ -1,13 +1,13 @@
 {{ define "types_union_marshal" -}}
 {{- if .HasRefUnion }}
-func (_apicRuntime) marshalRawOrNull(raw json.RawMessage) ([]byte, error) {
+func _marshalRawOrNull(raw json.RawMessage) ([]byte, error) {
 	if len(raw) > 0 {
 		return raw, nil
 	}
 	return []byte("null"), nil
 }
 
-func (_apicRuntime) skipJSONString(b []byte, i int) int {
+func _skipJSONString(b []byte, i int) int {
 	for i++; i < len(b); i++ {
 		if b[i] == '\\' {
 			i++
@@ -20,16 +20,16 @@ func (_apicRuntime) skipJSONString(b []byte, i int) int {
 	return len(b)
 }
 
-func (_apicRuntime) marshalVariant(v any, rawFallback json.RawMessage, discProp string, discTag func() string) ([]byte, error) {
+func _marshalVariant(v any, rawFallback json.RawMessage, discProp string, discTag func() string) ([]byte, error) {
 	if v == nil {
-		return _apic.marshalRawOrNull(rawFallback)
+		return _marshalRawOrNull(rawFallback)
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
 	if bytes.Equal(raw, []byte("null")) {
-		return _apic.marshalRawOrNull(rawFallback)
+		return _marshalRawOrNull(rawFallback)
 	}
 	if discProp == "" || discTag == nil || len(raw) < 2 || raw[0] != '{' {
 		return raw, nil
@@ -45,7 +45,7 @@ func (_apicRuntime) marshalVariant(v any, rawFallback json.RawMessage, discProp 
 	for i := 0; i < len(raw); {
 		switch raw[i] {
 		case '"':
-			end := _apic.skipJSONString(raw, i)
+			end := _skipJSONString(raw, i)
 			if depth == 1 && end < len(raw) && raw[end] == ':' && bytes.Equal(raw[i:end], propTok) {
 				vStart := end + 1
 				if bytes.HasPrefix(raw[vStart:], []byte(`""`)) && (vStart+2 == len(raw) || raw[vStart+2] == ',' || raw[vStart+2] == '}') {

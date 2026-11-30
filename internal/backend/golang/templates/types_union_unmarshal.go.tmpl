@@ -1,6 +1,6 @@
 {{ define "types_union_unmarshal" -}}
 {{- if or .HasDiscUnion .HasOverlap }}
-func _apicDecodeVariant[T any](raw []byte) (T, error) {
+func _decodeVariant[T any](raw []byte) (T, error) {
 	var v T
 	err := json.Unmarshal(raw, &v)
 	return v, err
@@ -8,7 +8,7 @@ func _apicDecodeVariant[T any](raw []byte) (T, error) {
 {{- end }}
 
 {{- if .HasDiscUnion }}
-func _apicUnmarshalDiscriminated[V any](data []byte, prop string, rawDst *json.RawMessage, valDst *V, decode func(string, []byte) (V, error)) error {
+func _unmarshalDiscriminated[V any](data []byte, prop string, rawDst *json.RawMessage, valDst *V, decode func(string, []byte) (V, error)) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -40,12 +40,12 @@ func _apicUnmarshalDiscriminated[V any](data []byte, prop string, rawDst *json.R
 {{- end }}
 
 {{- if .HasOverlap }}
-type _apicOverlapSpec struct {
+type _overlapSpec struct {
 	known []string
 	req   []string
 }
 
-func _apicUnmarshalOverlap[V any](data []byte, rawDst *json.RawMessage, valDst *V, specs []_apicOverlapSpec, decode func(int, []byte) (V, error)) error {
+func _unmarshalOverlap[V any](data []byte, rawDst *json.RawMessage, valDst *V, specs []_overlapSpec, decode func(int, []byte) (V, error)) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -60,7 +60,7 @@ func _apicUnmarshalOverlap[V any](data []byte, rawDst *json.RawMessage, valDst *
 	}
 	bestIdx, bestScore := -1, -1
 	for i, sp := range specs {
-		if s := _apic.countJSONKeyOverlap(rawObj, sp.known, sp.req); s > bestScore {
+		if s := _countJSONKeyOverlap(rawObj, sp.known, sp.req); s > bestScore {
 			bestIdx, bestScore = i, s
 		}
 	}
@@ -75,7 +75,7 @@ func _apicUnmarshalOverlap[V any](data []byte, rawDst *json.RawMessage, valDst *
 	return nil
 }
 
-func (_apicRuntime) countJSONKeyOverlap(rawObj map[string]json.RawMessage, knownKeys []string, reqKeys []string) int {
+func _countJSONKeyOverlap(rawObj map[string]json.RawMessage, knownKeys []string, reqKeys []string) int {
 	for _, rk := range reqKeys {
 		if _, ok := rawObj[rk]; !ok {
 			return -1

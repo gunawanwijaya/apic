@@ -170,7 +170,7 @@ func dedupErrorDecoders(methods []methodView) []errorDecoderView {
 			m.ErrorDecoderFunc = fn
 			continue
 		}
-		fn := fmt.Sprintf("_apicErrDec%d", len(decoders)+1)
+		fn := fmt.Sprintf("_errDec%d", len(decoders)+1)
 		byKey[key] = fn
 		m.ErrorDecoderFunc = fn
 		decoders = append(decoders, errorDecoderView{

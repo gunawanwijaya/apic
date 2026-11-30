@@ -1,7 +1,7 @@
 {{ define "client_stream" -}}
 {{- if or .HasStream .HasBinaryResp }}
-func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, accept string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (*http.Response, error) {
-	httpReq, err := _apic.newRequest(ctx, c, method, path, hdrs, req)
+func _openStream(ctx context.Context, c *Client, method, path, accept string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (*http.Response, error) {
+	httpReq, err := _newRequest(ctx, c, method, path, hdrs, req)
 	if err != nil {
 		return nil, err
 	}
@@ -17,7 +17,7 @@ func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, acc
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, err := _apic.decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
+		_, err := _decodeResponse(resp{{ if .HasTypedErrors }}, errFn{{ end }})
 		if err == nil {
 			err = &APIError{ErrorCode: resp.StatusCode, Description: http.StatusText(resp.StatusCode)}
 		}
@@ -28,8 +28,8 @@ func (_apicRuntime) openStream(ctx context.Context, c *Client, method, path, acc
 {{- end }}
 
 {{- if .HasBinaryResp }}
-func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (io.ReadCloser, string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
-	resp, err := _apic.openStream(ctx, c, method, path, "", hdrs, req{{ if .HasTypedErrors }}, errFn{{ end }})
+func _callBinary(ctx context.Context, c *Client, method, path string, hdrs http.Header, req any{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) (io.ReadCloser, string{{ if .HasRespHeaders }}, http.Header{{ end }}, error) {
+	resp, err := _openStream(ctx, c, method, path, "", hdrs, req{{ if .HasTypedErrors }}, errFn{{ end }})
 	if err != nil {
 		return nil, ""{{ if .HasRespHeaders }}, nil{{ end }}, err
 	}
@@ -38,7 +38,7 @@ func (_apicRuntime) callBinary(ctx context.Context, c *Client, method, path stri
 {{- end }}
 
 {{- if .HasSSE }}
-func (_apicRuntime) scanSSE(r io.Reader, onData func([]byte) bool) error {
+func _scanSSE(r io.Reader, onData func([]byte) bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	var dataBuf bytes.Buffer
@@ -84,7 +84,7 @@ func (_apicRuntime) scanSSE(r io.Reader, onData func([]byte) bool) error {
 {{- end }}
 
 {{- if .HasNDJSON }}
-func (_apicRuntime) scanNDJSON(r io.Reader, onLine func([]byte) bool) error {
+func _scanNDJSON(r io.Reader, onLine func([]byte) bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	for sc.Scan() {
@@ -101,7 +101,7 @@ func (_apicRuntime) scanNDJSON(r io.Reader, onLine func([]byte) bool) error {
 {{- end }}
 
 {{- if .HasJSONSeq }}
-func (_apicRuntime) scanJSONSeq(r io.Reader, onRecord func([]byte) bool) error {
+func _scanJSONSeq(r io.Reader, onRecord func([]byte) bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {

@@ -329,6 +329,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 			}
 
 			hasBody := false
+			bodyField := ""
 			formBody := false
 			textBody := false
 			textBodyField := ""
@@ -338,7 +339,22 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				if bodySchema != nil {
 					hasBody = true
 					formBody = bodyKind == "form"
-					reqFields = append(reqFields, e.buildBodyFields(reqName, bodySchema, seenFields)...)
+					bFields := e.buildBodyFields(reqName, bodySchema, seenFields)
+					if len(bFields) > 0 || formBody {
+						reqFields = append(reqFields, bFields...)
+					} else if isNonObjectBodySchema(bodySchema) {
+						rawBodySchema := bodySchema
+						if mt := e.lookupMediaType(op.RequestBody.Content, "application/json"); mt != nil && mt.Schema != nil {
+							rawBodySchema = mt.Schema
+						}
+						bodyField = uniqueFieldName("Body", seenFields)
+						bodyReq := op.RequestBody != nil && op.RequestBody.Required
+						reqFields = append(reqFields, fieldView{
+							Name:    bodyField,
+							Type:    e.fieldGoType(reqName, "body", rawBodySchema, bodyReq, false),
+							JSONTag: "-",
+						})
+					}
 				}
 			case "text":
 				hasBody = true
@@ -403,6 +419,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				Doc:                    cleanDoc(op.Summary),
 				SuccessStatus:          res.status,
 				HasBody:                hasBody,
+				BodyField:              bodyField,
 				FormBody:               formBody,
 				TextBody:               textBody,
 				TextBodyField:          textBodyField,
@@ -437,4 +454,20 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 		}
 	}
 	return methods
+}
+
+func isNonObjectBodySchema(s *openapi.Schema) bool {
+	if s == nil {
+		return false
+	}
+	if len(unionBranches(s)) > 0 {
+		return true
+	}
+	switch s.Type {
+	case "array", "string", "integer", "number", "boolean":
+		return true
+	case "object":
+		return len(s.Properties) == 0 && len(s.AllOf) == 0 && s.AdditionalProperties != nil && !s.AdditionalProperties.IsFalse()
+	}
+	return false
 }

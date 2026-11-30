@@ -18,7 +18,7 @@ func (s {{ .Struct.Name }}) _hasUpload() bool {
 {{ .Struct.HasUploadBody }}
 }
 
-func (s {{ .Struct.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{ .Struct.Name }} {
+func (s {{ .Struct.Name }}) _hoistUpload(parts *[]_uploadPart) {{ .Struct.Name }} {
 {{ .Struct.HoistBody }}
 }
 {{- end }}

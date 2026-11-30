@@ -11,7 +11,9 @@
 {{- end }}
 {{- range .QueryParams }}
 {{- if .IsSlice }}
-{{- if .ExplodeFalse }}
+{{- if and .ExplodeFalse (eq .ScalarType "string") }}
+	_qJoinStrs(q, {{ printf "%q" .WireName }}, {{ printf "%q" .Delimiter }}, req.{{ .GoName }})
+{{- else if .ExplodeFalse }}
 	if len(req.{{ .GoName }}) > 0 {
 		vals := make([]string, len(req.{{ .GoName }}))
 		for i, item := range req.{{ .GoName }} {
@@ -19,6 +21,8 @@
 		}
 		q.Set({{ printf "%q" .WireName }}, strings.Join(vals, {{ printf "%q" .Delimiter }}))
 	}
+{{- else if eq .ScalarType "string" }}
+	_qAddStrs(q, {{ printf "%q" .WireName }}, req.{{ .GoName }})
 {{- else }}
 	for _, item := range req.{{ .GoName }} {
 		q.Add({{ printf "%q" .WireName }}, {{ .FormatValue "item" }})
@@ -26,6 +30,10 @@
 {{- end }}
 {{- else if .Required }}
 	q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else if eq .ScalarType "string" }}
+	_qOptStr(q, {{ printf "%q" .WireName }}, req.{{ .GoName }})
+{{- else if and (not .IsBytes) (eq .ElemType .ScalarType) }}
+	_qOpt(q, {{ printf "%q" .WireName }}, req.{{ .GoName }}, {{ .FormatFunc }})
 {{- else }}
 	if req.{{ .GoName }} != nil {
 		q.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})
@@ -56,6 +64,8 @@
 {{- end }}
 {{- else if .Required }}
 	hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "req.%s" .GoName) }})
+{{- else if eq .ScalarType "string" }}
+	_hOptStr(hdrs, {{ printf "%q" .WireName }}, req.{{ .GoName }})
 {{- else }}
 	if req.{{ .GoName }} != nil {
 		hdrs.Set({{ printf "%q" .WireName }}, {{ .FormatValue (printf "*req.%s" .GoName) }})

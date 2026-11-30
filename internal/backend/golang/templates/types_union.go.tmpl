@@ -10,7 +10,7 @@ func (v {{ .TypeName }}) _hasUpload() bool {
 {{ .HasUploadBody }}
 }
 
-func (v {{ .TypeName }}) _hoistUpload(parts *[]_apicUploadPart) {{ .TypeName }} {
+func (v {{ .TypeName }}) _hoistUpload(parts *[]_uploadPart) {{ .TypeName }} {
 {{ .HoistBody }}
 }
 {{- end }}
@@ -37,7 +37,7 @@ type {{ $u.VariantIface }} interface {
 func ({{ .TypeName }}) {{ $u.MarkerMethod }}() string { return {{ printf "%q" .Tag }} }
 {{ end }}
 func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
-	return _apic.marshalVariant(u.Value, u.Raw, {{ printf "%q" $u.DiscriminatorProp }}, {{ if $u.DiscriminatorProp }}func() string { return u.Value.{{ $u.MarkerMethod }}() }{{ else }}nil{{ end }})
+	return _marshalVariant(u.Value, u.Raw, {{ printf "%q" $u.DiscriminatorProp }}, {{ if $u.DiscriminatorProp }}func() string { return u.Value.{{ $u.MarkerMethod }}() }{{ else }}nil{{ end }})
 }
 
 func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
@@ -67,15 +67,15 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{- end }}
 {{- end }}
 {{- if $u.DiscriminatorProp }}
-	return _apicUnmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string, raw []byte) ({{ $u.VariantIface }}, error) {
+	return _unmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string, raw []byte) ({{ $u.VariantIface }}, error) {
 		switch tag {
 {{- range $u.DiscriminatorCases }}
 		case {{ printf "%q" .Tag }}:
-			return _apicDecodeVariant[{{ .TypeName }}](raw)
+			return _decodeVariant[{{ .TypeName }}](raw)
 {{- end }}
 		default:
 {{- if $u.DefaultVariant }}
-			return _apicDecodeVariant[{{ $u.DefaultVariant }}](raw)
+			return _decodeVariant[{{ $u.DefaultVariant }}](raw)
 {{- else }}
 			return nil, nil
 {{- end }}
@@ -113,7 +113,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 	u.Value = v
 	return nil
 {{- else if $u.OverlapCases }}
-	return _apicUnmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
+	return _unmarshalOverlap(data, &u.Raw, &u.Value, []_overlapSpec{
 {{- range $u.OverlapCases }}
 		{ {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }} },
 {{- end }}
@@ -121,7 +121,7 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 		switch idx {
 {{- range $u.OverlapCases }}
 		case {{ .Index }}:
-			return _apicDecodeVariant[{{ .TypeName }}](raw)
+			return _decodeVariant[{{ .TypeName }}](raw)
 {{- end }}
 		default:
 			return nil, nil
@@ -143,7 +143,7 @@ func (u {{ $u.Name }}) _hasUpload() bool {
 	return false
 }
 
-func (u {{ $u.Name }}) _hoistUpload(parts *[]_apicUploadPart) {{$u.Name }} {
+func (u {{ $u.Name }}) _hoistUpload(parts *[]_uploadPart) {{$u.Name }} {
 	switch v := u.Value.(type) {
 {{- range $u.FileVariants }}
 	case {{ . }}:

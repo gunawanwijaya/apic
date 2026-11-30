@@ -2,30 +2,30 @@
 {{- if .ServerSpec.HasPathToken }}
 		seg := r.PathValue("authSegment")
 		if !strings.HasPrefix(seg, {{ printf "%q" .ServerSpec.SegmentPrefix }}) || len(seg) <= {{ len .ServerSpec.SegmentPrefix }} {
-			_apic.writeServerError(s, w, r, &APIError{ErrorCode: http.StatusNotFound, Description: "Not Found"})
+			_writeServerError(s, w, r, &APIError{ErrorCode: http.StatusNotFound, Description: "Not Found"})
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), _apicTokenKey{}, seg[{{ len .ServerSpec.SegmentPrefix }}:]))
+		r = r.WithContext(context.WithValue(r.Context(), _tokenKey{}, seg[{{ len .ServerSpec.SegmentPrefix }}:]))
 {{- end }}
 {{- end }}
 
 {{ define "server_core" -}}
 {{- if and .EnableServer .ServerSpec.HasPathToken }}
-type _apicTokenKey struct{}
+type _tokenKey struct{}
 
 // ServerAuthToken returns the path auth token extracted inside Server handlers.
 func ServerAuthToken(ctx context.Context) string {
-	tok, _ := ctx.Value(_apicTokenKey{}).(string)
+	tok, _ := ctx.Value(_tokenKey{}).(string)
 	return tok
 }
 {{- end }}
 
-func (_apicRuntime) unimpl(method string) error {
+func _unimpl(method string) error {
 	return &APIError{ErrorCode: http.StatusNotImplemented, Description: method + " not implemented"}
 }
 
 {{- if .EnableServer }}
-type _apicBinder struct {
+type _binder struct {
 	r   *http.Request
 {{- if .ServerRoutes.HasServerQuery }}
 	q   url.Values
@@ -33,16 +33,16 @@ type _apicBinder struct {
 	err error
 }
 
-func (_apicRuntime) bind(r *http.Request) _apicBinder { return _apicBinder{r: r} }
+func _bind(r *http.Request) *_binder { return &_binder{r: r} }
 
-func (b *_apicBinder) badReq(msg string) {
+func (b *_binder) badReq(msg string) {
 	if b.err == nil {
 		b.err = &APIError{ErrorCode: http.StatusBadRequest, Description: msg}
 	}
 }
 
 {{- if .ServerRoutes.HasServerQuery }}
-func (b *_apicBinder) query() url.Values {
+func (b *_binder) query() url.Values {
 	if b.q == nil {
 		b.q = b.r.URL.Query()
 	}
@@ -51,7 +51,7 @@ func (b *_apicBinder) query() url.Values {
 {{- end }}
 
 {{- if .ServerRoutes.HasServerPathStr }}
-func (b *_apicBinder) pathStr(name string, dst *string) {
+func (b *_binder) pathStr(name string, dst *string) {
 	if b.err != nil {
 		return
 	}
@@ -65,7 +65,7 @@ func (b *_apicBinder) pathStr(name string, dst *string) {
 {{- end }}
 
 {{- if .ServerRoutes.HasServerPathStrEnum }}
-func _apicPathStr[T ~string](b *_apicBinder, name string, dst *T) {
+func _pathStr[T ~string](b *_binder, name string, dst *T) {
 	if b.err != nil {
 		return
 	}
@@ -78,8 +78,22 @@ func _apicPathStr[T ~string](b *_apicBinder, name string, dst *T) {
 }
 {{- end }}
 
+{{- if .ServerRoutes.HasServerPath }}
+func _path[T any](b *_binder, name string, parse func(string) (T, error), dst *T) {
+	if b.err != nil {
+		return
+	}
+	v, err := parse(b.r.PathValue(name))
+	if err != nil {
+		b.badReq("invalid path parameter " + name + ": " + err.Error())
+		return
+	}
+	*dst = v
+}
+{{- end }}
+
 {{- if .ServerRoutes.HasServerQueryReqStr }}
-func (b *_apicBinder) queryReqStr(name string, dst *string) {
+func (b *_binder) queryReqStr(name string, dst *string) {
 	if b.err != nil {
 		return
 	}
@@ -93,7 +107,7 @@ func (b *_apicBinder) queryReqStr(name string, dst *string) {
 {{- end }}
 
 {{- if .ServerRoutes.HasServerQueryReqStrEnum }}
-func _apicQueryReqStr[T ~string](b *_apicBinder, name string, dst *T) {
+func _queryReqStr[T ~string](b *_binder, name string, dst *T) {
 	if b.err != nil {
 		return
 	}
@@ -107,7 +121,7 @@ func _apicQueryReqStr[T ~string](b *_apicBinder, name string, dst *T) {
 {{- end }}
 
 {{- if .ServerRoutes.HasServerQueryOptStr }}
-func (b *_apicBinder) queryOptStr(name string, dst **string) {
+func (b *_binder) queryOptStr(name string, dst **string) {
 	if b.err != nil {
 		return
 	}
@@ -120,7 +134,7 @@ func (b *_apicBinder) queryOptStr(name string, dst **string) {
 {{- end }}
 
 {{- if .ServerRoutes.HasServerQueryOptStrEnum }}
-func _apicQueryOptStr[T ~string](b *_apicBinder, name string, dst **T) {
+func _queryOptStr[T ~string](b *_binder, name string, dst **T) {
 	if b.err != nil {
 		return
 	}
@@ -132,8 +146,35 @@ func _apicQueryOptStr[T ~string](b *_apicBinder, name string, dst **T) {
 }
 {{- end }}
 
+{{- if .ServerRoutes.HasServerQueryReqStrs }}
+func _queryReqStrs[T ~string](b *_binder, name string, dst *[]T) {
+	if b.err != nil {
+		return
+	}
+	vals := b.query()[name]
+	if len(vals) == 0 {
+		b.badReq("missing required query parameter " + name)
+		return
+	}
+	for _, v := range vals {
+		*dst = append(*dst, T(v))
+	}
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryOptStrs }}
+func _queryOptStrs[T ~string](b *_binder, name string, dst *[]T) {
+	if b.err != nil {
+		return
+	}
+	for _, v := range b.query()[name] {
+		*dst = append(*dst, T(v))
+	}
+}
+{{- end }}
+
 {{- if .ServerRoutes.HasServerQueryReq }}
-func _apicQueryReq[T any](b *_apicBinder, name string, parse func(string) (T, error), dst *T) {
+func _queryReq[T any](b *_binder, name string, parse func(string) (T, error), dst *T) {
 	if b.err != nil {
 		return
 	}
@@ -152,7 +193,7 @@ func _apicQueryReq[T any](b *_apicBinder, name string, parse func(string) (T, er
 {{- end }}
 
 {{- if .ServerRoutes.HasServerQueryOpt }}
-func _apicQueryOpt[T any](b *_apicBinder, name string, parse func(string) (T, error), dst **T) {
+func _queryOpt[T any](b *_binder, name string, parse func(string) (T, error), dst **T) {
 	if b.err != nil {
 		return
 	}
@@ -169,22 +210,82 @@ func _apicQueryOpt[T any](b *_apicBinder, name string, parse func(string) (T, er
 }
 {{- end }}
 
-{{- if .ServerRoutes.HasServerJSONBody }}
-func (b *_apicBinder) json(dst any) {
+{{- if .ServerRoutes.HasServerHdrReqStr }}
+func _hdrReqStr[T ~string](b *_binder, name string, dst *T) {
 	if b.err != nil {
 		return
 	}
-	if err := _apic.decodeServerRequest(b.r, dst); err != nil {
+	if len(b.r.Header.Values(name)) == 0 {
+		b.badReq("missing required header " + name)
+		return
+	}
+	*dst = T(b.r.Header.Get(name))
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerHdrOptStr }}
+func _hdrOptStr[T ~string](b *_binder, name string, dst **T) {
+	if b.err != nil {
+		return
+	}
+	if len(b.r.Header.Values(name)) > 0 {
+		v := T(b.r.Header.Get(name))
+		*dst = &v
+	}
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasFormOptStr }}
+func _formOptStr[T ~string](v url.Values, k string, dst **T) {
+	if v.Has(k) {
+		val := T(v.Get(k))
+		*dst = &val
+	}
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasFormOpt }}
+func _formOpt[T any](v url.Values, k string, parse func(string) (T, error), dst **T) error {
+	if !v.Has(k) {
+		return nil
+	}
+	val, err := parse(v.Get(k))
+	if err != nil {
+		return fmt.Errorf("invalid form field %s: %w", k, err)
+	}
+	*dst = &val
+	return nil
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasFormJSONDec }}
+func _formJSON[T any](v url.Values, k string, dst *T) error {
+	if !v.Has(k) {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(v.Get(k)), dst); err != nil {
+		return fmt.Errorf("invalid form field %s: %w", k, err)
+	}
+	return nil
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerJSONBody }}
+func (b *_binder) json(dst any) {
+	if b.err != nil {
+		return
+	}
+	if err := _decodeServerRequest(b.r, dst); err != nil {
 		b.badReq(err.Error())
 	}
 }
 
-func _apicDecodeJSON[T any](b *_apicBinder, dst *T) { b.json(dst) }
+func _decodeJSON[T any](b *_binder, dst *T) { b.json(dst) }
 {{- end }}
 
 {{- if .ServerRoutes.HasStdRoute }}
-func _apicHandle[Req, Resp any](
-	s *_apicServer,
+func _handle[Req, Resp any](
+	s *_server,
 	mux *http.ServeMux,
 	pattern string,
 	status int,
@@ -194,20 +295,20 @@ func _apicHandle[Req, Resp any](
 	allowed []string,
 {{- end }}
 	fn func(context.Context, Req) (Resp, error),
-	decode func(*_apicBinder, *Req),
+	decode func(*_binder, *Req),
 	extract func(Resp{{ if .HasRespHeaders }}, http.Header{{ end }}) any,
 ) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-{{ template "server_path_token" . }}
+{{- template "server_path_token" . }}
 		if fn == nil {
-			_apic.writeServerError(s, w, r, _apic.unimpl(opID))
+			_writeServerError(s, w, r, _unimpl(opID))
 			return
 		}
 {{- if .HasServerAuth }}
 		if requireAuth {
-			authReq, err := _apic.authenticate(s, r, opID, allowed)
+			authReq, err := _authenticate(s, r, opID, allowed)
 			if err != nil {
-				_apic.writeServerError(s, w, r, err)
+				_writeServerError(s, w, r, err)
 				return
 			}
 			r = authReq
@@ -215,46 +316,46 @@ func _apicHandle[Req, Resp any](
 {{- end }}
 		var req Req
 		if decode != nil {
-			b := _apic.bind(r)
-			decode(&b, &req)
+			b := _bind(r)
+			decode(b, &req)
 			if b.err != nil {
-				_apic.writeServerError(s, w, r, b.err)
+				_writeServerError(s, w, r, b.err)
 				return
 			}
 		}
 		resp, err := fn(r.Context(), req)
 		if err != nil {
-			_apic.writeServerError(s, w, r, err)
+			_writeServerError(s, w, r, err)
 			return
 		}
 		var res any = resp
 		if extract != nil {
 			res = extract(resp{{ if .HasRespHeaders }}, w.Header(){{ end }})
 		}
-		_apic.writeServerResult(w, status, res)
+		_writeServerResult(w, status, res)
 	})
 }
 {{- end }}
 
 {{- if .ServerRoutes.HasEmptyStdRoute }}
-func _apicNilResp[T any](T{{ if .HasRespHeaders }}, http.Header{{ end }}) any { return nil }
+func _nilResp[T any](T{{ if .HasRespHeaders }}, http.Header{{ end }}) any { return nil }
 {{- end }}
 
 {{- if .ServerRoutes.HasUploadRoute }}
-func (_apicRuntime) handle(s *_apicServer, mux *http.ServeMux, pattern string, status int, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (any, error)) {
+func _handleUpload(s *_server, mux *http.ServeMux, pattern string, status int, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (any, error)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-{{ template "server_path_token" . }}
+{{- template "server_path_token" . }}
 		res, err := fn(r{{ if .HasRespHeaders }}, w.Header(){{ end }})
 		if err != nil {
-			_apic.writeServerError(s, w, r, err)
+			_writeServerError(s, w, r, err)
 			return
 		}
-		_apic.writeServerResult(w, status, res)
+		_writeServerResult(w, status, res)
 	})
 }
 {{- end }}
 
-func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
+func _decodeServerRequest(r *http.Request, dst any) error {
 	if r.Body == nil {
 		return nil
 	}
@@ -269,16 +370,20 @@ func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
 }
 
 {{- if .HasFormBody }}
-func (b *_apicBinder) form(dst interface{ _decodeForm(url.Values) error }) {
+type _formDecoder interface {
+	_decodeForm(url.Values) error
+}
+
+func (b *_binder) form(dst _formDecoder) {
 	if b.err != nil {
 		return
 	}
-	if err := _apic.decodeFormRequest(b.r, dst); err != nil {
+	if err := _decodeFormRequest(b.r, dst); err != nil {
 		b.badReq(err.Error())
 	}
 }
 
-func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeForm(url.Values) error }) error {
+func _decodeFormRequest(r *http.Request, dst _formDecoder) error {
 	if r.Body == nil {
 		return nil
 	}
@@ -298,16 +403,20 @@ func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeFor
 {{- end }}
 
 {{- if .HasTextBody }}
-func (b *_apicBinder) text(dst interface{ _decodeText(string) }) {
+type _textDecoder interface {
+	_decodeText(string)
+}
+
+func (b *_binder) text(dst _textDecoder) {
 	if b.err != nil {
 		return
 	}
-	if err := _apic.decodeTextRequest(b.r, dst); err != nil {
+	if err := _decodeTextRequest(b.r, dst); err != nil {
 		b.badReq(err.Error())
 	}
 }
 
-func (_apicRuntime) decodeTextRequest(r *http.Request, dst interface{ _decodeText(string) }) error {
+func _decodeTextRequest(r *http.Request, dst _textDecoder) error {
 	if r.Body == nil {
 		return nil
 	}

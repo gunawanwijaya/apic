@@ -1,5 +1,5 @@
 {{ define "server_struct" -}}
-type _apicServer struct {
+type _server struct {
 	onError func(r *http.Request, err error)
 {{- if and .EnableServer .HasServerAuth }}
 	auth    func(ctx context.Context, creds AuthCredentials) (context.Context, error)
@@ -9,12 +9,17 @@ type _apicServer struct {
 // Handlers defines the server route handlers, hooks, and webhooks for NewServer.
 // Unset (nil) handlers return HTTP 501 Not Implemented.
 type Handlers struct {
+	// OnError is invoked when a handler returns an unexpected error before responding with HTTP 500.
 	OnError func(r *http.Request, err error)
 {{- if and .EnableServer .HasServerAuth }}
-	Auth    func(ctx context.Context, creds AuthCredentials) (context.Context, error)
+	// Auth validates extracted credentials on secured routes and may return an enriched context. If nil, auth is skipped.
+	Auth func(ctx context.Context, creds AuthCredentials) (context.Context, error)
 {{- end }}
 {{- if .EnableServer }}
 {{- range .Methods }}
+{{- if .Doc }}
+	// {{ .GoName }}: {{ .Doc }}
+{{- end }}
 {{- if .StreamMode }}
 	{{ .GoName }} func(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error]
 {{- else }}
@@ -25,8 +30,10 @@ type Handlers struct {
 {{- if .EnableWebhook }}
 {{- range .Webhooks }}
 {{- if .SecretHeader }}
+	// {{ .GoName }}Secret is the expected {{ .SecretHeader }} header value for {{ .GoName }}.
 	{{ .GoName }}Secret string
 {{- end }}
+	// {{ .GoName }} handles incoming POST {{ .Path }} webhook deliveries.
 	{{ .GoName }} func(ctx context.Context, payload *{{ .PayloadType }}) error
 {{- end }}
 {{- end }}

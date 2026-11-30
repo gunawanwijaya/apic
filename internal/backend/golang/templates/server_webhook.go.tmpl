@@ -1,25 +1,25 @@
 {{ define "server_webhook" -}}
 {{- if .EnableWebhook }}
-func _apicHandleWebhook[T any](s *_apicServer, mux *http.ServeMux, pattern, opID, headerName, secret string, fn func(context.Context, *T) error) {
+func _handleWebhook[T any](s *_server, mux *http.ServeMux, pattern, opID, headerName, secret string, fn func(context.Context, *T) error) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if fn == nil {
-			_apic.writeServerError(s, w, r, _apic.unimpl(opID))
+			_writeServerError(s, w, r, _unimpl(opID))
 			return
 		}
 		var evt T
-		if err := _apic.decodeWebhookRequest(r, headerName, secret, &evt); err != nil {
-			_apic.writeServerError(s, w, r, err)
+		if err := _decodeWebhookRequest(r, headerName, secret, &evt); err != nil {
+			_writeServerError(s, w, r, err)
 			return
 		}
 		if err := fn(r.Context(), &evt); err != nil {
-			_apic.writeServerError(s, w, r, err)
+			_writeServerError(s, w, r, err)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	})
 }
 
-func (_apicRuntime) decodeWebhookRequest(r *http.Request, headerName, secretToken string, dst any) error {
+func _decodeWebhookRequest(r *http.Request, headerName, secretToken string, dst any) error {
 {{- if .HasWebhookSecret }}
 	if headerName != "" && secretToken != "" {
 		got := r.Header.Get(headerName)

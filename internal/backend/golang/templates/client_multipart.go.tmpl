@@ -1,35 +1,35 @@
 {{ define "client_multipart" -}}
 {{- if .HasFormBody }}
-type _apicFormPayload interface {
+type _formPayload interface {
 	_encodeForm() url.Values
 }
 {{- end }}
 {{- if .HasTextBody }}
-type _apicTextPayload interface {
+type _textPayload interface {
 	_encodeText() string
 }
 {{- end }}
 {{- if .HasUpload }}
-type _apicMultipartPayload interface {
+type _multipartPayload interface {
 	_hasUpload() bool
 	_writeMultipart(mw *multipart.Writer) error
 }
 
-func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
+func _encodeClientPayload(params any) (io.Reader, string, error) {
 	if params == nil {
 		return nil, "", nil
 	}
 {{- if .HasTextBody }}
-	if tp, ok := params.(_apicTextPayload); ok {
+	if tp, ok := params.(_textPayload); ok {
 		return strings.NewReader(tp._encodeText()), "text/plain; charset=utf-8", nil
 	}
 {{- end }}
 {{- if .HasFormBody }}
-	if fp, ok := params.(_apicFormPayload); ok {
+	if fp, ok := params.(_formPayload); ok {
 		return strings.NewReader(fp._encodeForm().Encode()), "application/x-www-form-urlencoded", nil
 	}
 {{- end }}
-	if mp, ok := params.(_apicMultipartPayload); ok && mp._hasUpload() {
+	if mp, ok := params.(_multipartPayload); ok && mp._hasUpload() {
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
 		ct := mw.FormDataContentType()
@@ -49,7 +49,7 @@ func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
 	return bytes.NewReader(raw), "application/json", nil
 }
 
-func (_apicRuntime) writeFormFile(mw *multipart.Writer, field string, f InputFile) error {
+func _writeFormFile(mw *multipart.Writer, field string, f InputFile) error {
 	name := f.Filename
 	if name == "" {
 		name = field
@@ -62,7 +62,8 @@ func (_apicRuntime) writeFormFile(mw *multipart.Writer, field string, f InputFil
 	return err
 }
 
-func (_apicRuntime) writeMultipartJSON(mw *multipart.Writer, field string, v any) error {
+{{- if .HasMultipartJSON }}
+func _writeMultipartJSON(mw *multipart.Writer, field string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -78,18 +79,19 @@ func (_apicRuntime) writeMultipartJSON(mw *multipart.Writer, field string, v any
 	}
 	return mw.WriteField(field, string(raw))
 }
+{{- end }}
 {{- else }}
-func (_apicRuntime) encodeClientPayload(params any) (io.Reader, string, error) {
+func _encodeClientPayload(params any) (io.Reader, string, error) {
 	if params == nil {
 		return nil, "", nil
 	}
 {{- if .HasTextBody }}
-	if tp, ok := params.(_apicTextPayload); ok {
+	if tp, ok := params.(_textPayload); ok {
 		return strings.NewReader(tp._encodeText()), "text/plain; charset=utf-8", nil
 	}
 {{- end }}
 {{- if .HasFormBody }}
-	if fp, ok := params.(_apicFormPayload); ok {
+	if fp, ok := params.(_formPayload); ok {
 		return strings.NewReader(fp._encodeForm().Encode()), "application/x-www-form-urlencoded", nil
 	}
 {{- end }}

@@ -1,11 +1,11 @@
 {{ define "server_writers" -}}
 {{- if and .EnableServer .HasTextResp }}
-type _apicTextResult string
+type _textResult string
 {{- end }}
 {{- if .EnableServer }}
-func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any) {
+func _writeServerResult(w http.ResponseWriter, status int, res any) {
 {{- if .HasTextResp }}
-	if txt, ok := res.(_apicTextResult); ok {
+	if txt, ok := res.(_textResult); ok {
 		if w.Header().Get("Content-Type") == "" {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
@@ -35,11 +35,11 @@ func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any
 }
 {{- end }}
 
-func (_apicRuntime) writeServerError(s *_apicServer, w http.ResponseWriter, r *http.Request, err error) {
+func _writeServerError(s *_server, w http.ResponseWriter, r *http.Request, err error) {
 {{- if .HasTypedErrors }}
-	var statusErr _apicStatusError
+	var statusErr _statusError
 	if errors.As(err, &statusErr) {
-		code, ct, body := statusErr._apicStatusInfo()
+		code, ct, body := statusErr._statusInfo()
 		if code < 100 || code > 599 {
 			code = http.StatusBadRequest
 		}

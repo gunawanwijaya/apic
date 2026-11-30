@@ -41,7 +41,7 @@
 {{ define "server_routes" -}}
 // NewServer constructs an http.Handler with all enabled routes pre-registered.
 func NewServer(h Handlers) http.Handler {
-	s := &_apicServer{
+	s := &_server{
 		onError: h.OnError,
 {{- if and .EnableServer .HasServerAuth }}
 		auth:    h.Auth,
@@ -53,29 +53,31 @@ func NewServer(h Handlers) http.Handler {
 {{- $pat := printf "%s %s" .HTTPMethod .Path -}}
 {{- if $.ServerSpec.HasPathToken }}{{ $pat = printf "%s /{authSegment}%s" .HTTPMethod .Path }}{{ end }}
 {{- if and (not .StreamMode) (not .ResponseBinary) (not .HasUpload) }}
-	_apicHandle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .OperationID }},{{ if $.HasServerAuth }} {{ .RequireAuth }}, {{ .SecuritySchemesLiteral }},{{ end }} h.{{ .GoName }},
+	_handle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .OperationID }},{{ if $.HasServerAuth }} {{ .RequireAuth }}, {{ .SecuritySchemesLiteral }},{{ end }} h.{{ .GoName }},
 {{- if .HasRequestParams }}
-		func(b *_apicBinder, req *{{ .RequestType }}) {
-{{ template "server_route_params" . }}
+		func(b *_binder, req *{{ .RequestType }}) {
+{{- template "server_route_params" . }}
 		},
 {{- else if not .HasBody }}
 		nil,
 {{- else if .TextBody }}
-		func(b *_apicBinder, req *{{ .RequestType }}) { b.text(req) },
+		func(b *_binder, req *{{ .RequestType }}) { b.text(req) },
 {{- else if .FormBody }}
-		func(b *_apicBinder, req *{{ .RequestType }}) { b.form(req) },
+		func(b *_binder, req *{{ .RequestType }}) { b.form(req) },
+{{- else if .BodyField }}
+		func(b *_binder, req *{{ .RequestType }}) { b.json(&req.{{ .BodyField }}) },
 {{- else }}
-		_apicDecodeJSON[{{ .RequestType }}],
+		_decodeJSON[{{ .RequestType }}],
 {{- end }}
 {{- if and .ResponseEmbedded (not .ResponseHeaders) }}
 		nil,
 {{- else if and .ResponseEmpty (not .ResponseHeaders) }}
-		_apicNilResp[{{ .ResponseType }}],
+		_nilResp[{{ .ResponseType }}],
 {{- else }}
 		func(resp {{ .ResponseType }}{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) any {
-{{ template "server_response_headers" . }}
+{{- template "server_response_headers" . }}
 {{- if .ResponseText }}
-			return _apicTextResult(resp.Result)
+			return _textResult(resp.Result)
 {{- else if .ResponseEmpty }}
 			return nil
 {{- else if .ResponseEmbedded }}
@@ -90,18 +92,18 @@ func NewServer(h Handlers) http.Handler {
 {{- $errRet := "nil, " -}}
 {{- if .StreamMode }}{{ $errRet = "" }}{{ else if .ResponseBinary }}{{ $errRet = "nil, \"\", " }}{{ end }}
 {{- if .StreamMode }}
-	_apic.handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8"{{ else }}{{ printf "%q" .StreamContentType }}{{ end }}, {{ printf "%q" .StreamMode }}, func(r *http.Request, emit func(any) error) error {
+	_handleStream(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ if eq .StreamMode "sse" }}"text/event-stream; charset=utf-8"{{ else }}{{ printf "%q" .StreamContentType }}{{ end }}, {{ printf "%q" .StreamMode }}, func(r *http.Request, emit func(any) error) error {
 {{- else if .ResponseBinary }}
-	_apic.handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (io.ReadCloser, string, error) {
+	_handleBinary(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, {{ printf "%q" .BinaryContentType }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (io.ReadCloser, string, error) {
 {{- else }}
-	_apic.handle(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (any, error) {
+	_handleUpload(s, mux, {{ printf "%q" $pat }}, {{ .SuccessStatus }}, func(r *http.Request{{ if $.HasRespHeaders }}, {{ if .ResponseHeaders }}wHdr{{ else }}_{{ end }} http.Header{{ end }}) (any, error) {
 {{- end }}
 		if h.{{ .GoName }} == nil {
-			return {{ $errRet }}_apic.unimpl({{ printf "%q" .OperationID }})
+			return {{ $errRet }}_unimpl({{ printf "%q" .OperationID }})
 		}
 {{- if and $.HasServerAuth .RequireAuth }}
 		{
-			authReq, err := _apic.authenticate(s, r, {{ printf "%q" .OperationID }}, {{ .SecuritySchemesLiteral }})
+			authReq, err := _authenticate(s, r, {{ printf "%q" .OperationID }}, {{ .SecuritySchemesLiteral }})
 			if err != nil {
 				return {{ $errRet }}err
 			}
@@ -110,8 +112,8 @@ func NewServer(h Handlers) http.Handler {
 {{- end }}
 		var req {{ .RequestType }}
 {{- if or .HasRequestParams .HasBody }}
-		b := _apic.bind(r)
-{{ template "server_route_params" . }}
+		b := _bind(r)
+{{- template "server_route_params" . }}
 {{- end }}
 {{- if .StreamMode }}
 		for ev, err := range h.{{ .GoName }}(r.Context(), req) {
@@ -134,22 +136,22 @@ func NewServer(h Handlers) http.Handler {
 		if err != nil {
 			return nil, "", err
 		}
-{{ template "server_response_headers" . }}
+{{- template "server_response_headers" . }}
 		return resp.Body, resp.ContentType, nil
 {{- else if .ResponseText }}
 		resp, err := h.{{ .GoName }}(r.Context(), req)
 		if err != nil {
 			return nil, err
 		}
-{{ template "server_response_headers" . }}
-		return _apicTextResult(resp.Result), nil
+{{- template "server_response_headers" . }}
+		return _textResult(resp.Result), nil
 {{- else if .ResponseEmpty }}
 {{- if .ResponseHeaders }}
 		resp, err := h.{{ .GoName }}(r.Context(), req)
 		if err != nil {
 			return nil, err
 		}
-{{ template "server_response_headers" . }}
+{{- template "server_response_headers" . }}
 		return nil, nil
 {{- else }}
 		_, err := h.{{ .GoName }}(r.Context(), req)
@@ -161,7 +163,7 @@ func NewServer(h Handlers) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-{{ template "server_response_headers" . }}
+{{- template "server_response_headers" . }}
 		return resp, nil
 {{- else }}
 		return h.{{ .GoName }}(r.Context(), req)
@@ -171,7 +173,7 @@ func NewServer(h Handlers) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-{{ template "server_response_headers" . }}
+{{- template "server_response_headers" . }}
 		return resp.Result, nil
 {{- end }}
 	})
@@ -180,7 +182,7 @@ func NewServer(h Handlers) http.Handler {
 {{- end }}
 {{- if .EnableWebhook }}
 {{- range .Webhooks }}
-	_apicHandleWebhook(s, mux, {{ printf "%q" (printf "POST %s" .Path) }}, {{ printf "%q" .OperationID }}, {{ printf "%q" .SecretHeader }}, {{ if .SecretHeader }}h.{{ .GoName }}Secret{{ else }}""{{ end }}, h.{{ .GoName }})
+	_handleWebhook(s, mux, {{ printf "%q" (printf "POST %s" .Path) }}, {{ printf "%q" .OperationID }}, {{ printf "%q" .SecretHeader }}, {{ if .SecretHeader }}h.{{ .GoName }}Secret{{ else }}""{{ end }}, h.{{ .GoName }})
 {{- end }}
 {{- end }}
 	return mux

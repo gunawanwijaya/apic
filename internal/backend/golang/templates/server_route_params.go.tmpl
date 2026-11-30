@@ -7,7 +7,9 @@
 {{- if and (eq .ScalarType "string") (eq .ElemType "string") }}
 		b.pathStr({{ printf "%q" .WireName }}, &req.{{ .GoName }})
 {{- else if eq .ScalarType "string" }}
-		_apicPathStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+		_pathStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+{{- else if eq .ElemType .ScalarType }}
+		_path(b, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &req.{{ .GoName }})
 {{- else }}
 		if b.err == nil {
 			rawV, err := {{ .ParseHelper }}(b.r.PathValue({{ printf "%q" .WireName }}))
@@ -35,6 +37,13 @@
 {{- end }}
 {{- range .QueryParams }}
 {{- if .IsSlice }}
+{{- if and (not .ExplodeFalse) (eq .ScalarType "string") }}
+{{- if .Required }}
+		_queryReqStrs(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+{{- else }}
+		_queryOptStrs(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+{{- end }}
+{{- else }}
 {{- if .ExplodeFalse }}
 		for _, raw := range q[{{ printf "%q" .WireName }}] {
 			if raw == "" {
@@ -53,14 +62,6 @@
 {{- end }}
 			}
 		}
-{{- else if and (eq .ScalarType "string") (eq .ElemType "string") }}
-		if vals := q[{{ printf "%q" .WireName }}]; len(vals) > 0 {
-			req.{{ .GoName }} = append(req.{{ .GoName }}, vals...)
-		}
-{{- else if eq .ScalarType "string" }}
-		for _, raw := range q[{{ printf "%q" .WireName }}] {
-			req.{{ .GoName }} = append(req.{{ .GoName }}, {{ .WrapParsed "raw" }})
-		}
 {{- else }}
 		for _, raw := range q[{{ printf "%q" .WireName }}] {
 			rawV, err := {{ .ParseHelper }}(raw)
@@ -77,13 +78,14 @@
 			{{ $retErr }}
 		}
 {{- end }}
+{{- end }}
 {{- else if .Required }}
 {{- if and (eq .ScalarType "string") (eq .ElemType "string") }}
 		b.queryReqStr({{ printf "%q" .WireName }}, &req.{{ .GoName }})
 {{- else if eq .ScalarType "string" }}
-		_apicQueryReqStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+		_queryReqStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
 {{- else if and (not .IsBytes) (eq .ElemType .ScalarType) }}
-		_apicQueryReq(b, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &req.{{ .GoName }})
+		_queryReq(b, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &req.{{ .GoName }})
 {{- else }}
 		if b.err == nil {
 			if !q.Has({{ printf "%q" .WireName }}) {
@@ -102,9 +104,9 @@
 {{- if and (eq .ScalarType "string") (eq .ElemType "string") }}
 		b.queryOptStr({{ printf "%q" .WireName }}, &req.{{ .GoName }})
 {{- else if eq .ScalarType "string" }}
-		_apicQueryOptStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+		_queryOptStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
 {{- else if and (not .IsBytes) (eq .ElemType .ScalarType) }}
-		_apicQueryOpt(b, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &req.{{ .GoName }})
+		_queryOpt(b, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &req.{{ .GoName }})
 {{- else }}
 		if b.err == nil && q.Has({{ printf "%q" .WireName }}) {
 			rawV, err := {{ .ParseHelper }}(q.Get({{ printf "%q" .WireName }}))
@@ -167,13 +169,13 @@
 		}
 {{- end }}
 {{- else if .Required }}
+{{- if eq .ScalarType "string" }}
+		_hdrReqStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+{{- else }}
 		if len(b.r.Header.Values({{ printf "%q" .WireName }})) == 0 {
 			b.badReq({{ printf "%q" (printf "missing required header %s" .WireName) }})
 			{{ $retErr }}
 		}
-{{- if eq .ScalarType "string" }}
-		req.{{ .GoName }} = {{ .WrapParsed (printf "b.r.Header.Get(%q)" .WireName) }}
-{{- else }}
 		{
 			rawV, err := {{ .ParseHelper }}(b.r.Header.Get({{ printf "%q" .WireName }}))
 			if err != nil {
@@ -184,11 +186,11 @@
 		}
 {{- end }}
 {{- else }}
-		if len(b.r.Header.Values({{ printf "%q" .WireName }})) > 0 {
 {{- if eq .ScalarType "string" }}
-			v := {{ .WrapParsed (printf "b.r.Header.Get(%q)" .WireName) }}
-			req.{{ .GoName }} = &v
-{{- else if .IsBytes }}
+		_hdrOptStr(b, {{ printf "%q" .WireName }}, &req.{{ .GoName }})
+{{- else }}
+		if len(b.r.Header.Values({{ printf "%q" .WireName }})) > 0 {
+{{- if .IsBytes }}
 			rawV, err := {{ .ParseHelper }}(b.r.Header.Get({{ printf "%q" .WireName }}))
 			if err != nil {
 				b.badReq({{ printf "%q" (printf "invalid header %s: " .WireName) }} + err.Error())
@@ -205,6 +207,7 @@
 			req.{{ .GoName }} = &v
 {{- end }}
 		}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- range .CookieParams }}
@@ -298,12 +301,14 @@
 		if b.err != nil {
 			{{ $retErr }}
 		}
-		cleanup, err := _apic.decodeUploadRequest(b.r, {{ $reqPtr }})
+		cleanup, err := _decodeUploadRequest(b.r, {{ $reqPtr }})
 		if err != nil {
 			b.badReq(err.Error())
 			{{ $retErr }}
 		}
 		defer cleanup()
+{{- else if .BodyField }}
+		b.json(&req.{{ .BodyField }})
 {{- else }}
 		b.json({{ $reqPtr }})
 {{- end }}
