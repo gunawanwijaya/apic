@@ -305,4 +305,25 @@ func _hOptStr[T ~string](h http.Header, k string, v *T) {
 	}
 }
 {{- end }}
+{{- if .ClientParams.HasRespHdrOptStr }}
+func _respHdrOptStr[T ~string](h http.Header, k string, dst **T) {
+	if len(h.Values(k)) > 0 {
+		v := T(h.Get(k))
+		*dst = &v
+	}
+}
+{{- end }}
+{{- if .ClientParams.HasRespHdrOpt }}
+func _respHdrOpt[T any](h http.Header, k string, parse func(string) (T, error), dst **T) error {
+	if len(h.Values(k)) == 0 {
+		return nil
+	}
+	v, err := parse(h.Get(k))
+	if err != nil {
+		return fmt.Errorf("invalid response header %s: %w", k, err)
+	}
+	*dst = &v
+	return nil
+}
+{{- end }}
 {{- end }}

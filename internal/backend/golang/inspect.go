@@ -3,17 +3,19 @@ package golang
 import "strings"
 
 type clientParamFlags struct {
-	HasQOptStr    bool
-	HasQOpt       bool
-	HasQAddStrs   bool
-	HasQJoinStrs  bool
-	HasQOptJSON   bool
-	HasQSliceJSON bool
-	HasHOptStr    bool
-	HasFmtInt64   bool
-	HasFmtFloat64 bool
-	HasFmtTime    bool
-	HasFmtDate    bool
+	HasQOptStr       bool
+	HasQOpt          bool
+	HasQAddStrs      bool
+	HasQJoinStrs     bool
+	HasQOptJSON      bool
+	HasQSliceJSON    bool
+	HasHOptStr       bool
+	HasRespHdrOptStr bool
+	HasRespHdrOpt    bool
+	HasFmtInt64      bool
+	HasFmtFloat64    bool
+	HasFmtTime       bool
+	HasFmtDate       bool
 }
 
 func inspectClientParams(methods []methodView) clientParamFlags {
@@ -70,6 +72,16 @@ func inspectClientParams(methods []methodView) clientParamFlags {
 		for _, p := range m.HeaderParams {
 			if !p.IsSlice && !p.Required && p.ScalarType == "string" {
 				f.HasHOptStr = true
+			}
+		}
+		for _, p := range m.ResponseHeaders {
+			if p.IsSlice || p.Required {
+				continue
+			}
+			if p.ScalarType == "string" {
+				f.HasRespHdrOptStr = true
+			} else if !p.IsBytes && p.ElemType == p.ScalarType {
+				f.HasRespHdrOpt = true
 			}
 		}
 	}

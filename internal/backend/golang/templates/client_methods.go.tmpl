@@ -113,28 +113,21 @@ func (c *Client) {{ .GoName }}(ctx context.Context, req {{ .RequestType }}) ({{ 
 		out.{{ .GoName }} = {{ .WrapParsed "rawV" }}
 {{- end }}
 	}
+{{- else if eq .ScalarType "string" }}
+	_respHdrOptStr(respHdrs, {{ printf "%q" .WireName }}, &out.{{ .GoName }})
+{{- else if and (not .IsBytes) (eq .ElemType .ScalarType) }}
+	if err := _respHdrOpt(respHdrs, {{ printf "%q" .WireName }}, {{ .ParseHelper }}, &out.{{ .GoName }}); err != nil {
+		return out, err
+	}
 {{- else }}
 	if len(respHdrs.Values({{ printf "%q" .WireName }})) > 0 {
-{{- if eq .ScalarType "string" }}
-		v := {{ .WrapParsed (printf "respHdrs.Get(%q)" .WireName) }}
-		out.{{ .GoName }} = &v
-{{- else if .IsBytes }}
 		rawV, err := {{ .ParseHelper }}(respHdrs.Get({{ printf "%q" .WireName }}))
 		if err != nil {
 			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
 		}
+{{- if .IsBytes }}
 		out.{{ .GoName }} = rawV
-{{- else if eq .ElemType .ScalarType }}
-		rawV, err := {{ .ParseHelper }}(respHdrs.Get({{ printf "%q" .WireName }}))
-		if err != nil {
-			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
-		}
-		out.{{ .GoName }} = &rawV
 {{- else }}
-		rawV, err := {{ .ParseHelper }}(respHdrs.Get({{ printf "%q" .WireName }}))
-		if err != nil {
-			return out, fmt.Errorf({{ printf "%q" (printf "invalid response header %s: %%w" .WireName) }}, err)
-		}
 		v := {{ .WrapParsed "rawV" }}
 		out.{{ .GoName }} = &v
 {{- end }}

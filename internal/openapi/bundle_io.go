@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -84,6 +85,53 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 	return docLocation{external: true, filePath: abs, dir: filepath.Dir(abs)}, ptr, nil
 }
 
+func readFileBounded(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("exceeds max size (%d bytes)", maxBytes)
+	}
+	return raw, nil
+}
+
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".apic-ref-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 	key := loc.key()
 	if cached, ok := b.docs[key]; ok {
@@ -101,13 +149,10 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 			return nil, err
 		}
 	} else {
-		raw, err = os.ReadFile(loc.filePath)
+		raw, err = readFileBounded(loc.filePath, maxBundleFileSize)
 		if err != nil {
 			return nil, fmt.Errorf("read external $ref %q: %w", loc.filePath, err)
 		}
-	}
-	if len(raw) > maxBundleFileSize {
-		return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", key, maxBundleFileSize)
 	}
 
 	js, err := yaml.ToJSON(raw)
@@ -128,7 +173,7 @@ func (b *refBundler) loadRemoteBytes(rawURL string) ([]byte, error) {
 		sum := sha256.Sum256([]byte(rawURL))
 		cachePath = filepath.Join(b.cacheDir, hex.EncodeToString(sum[:])+".body")
 		if !b.refreshCache {
-			if cached, err := os.ReadFile(cachePath); err == nil {
+			if cached, err := readFileBounded(cachePath, maxBundleFileSize); err == nil {
 				return cached, nil
 			}
 		}
@@ -147,7 +192,7 @@ func (b *refBundler) loadRemoteBytes(rawURL string) ([]byte, error) {
 		if err := os.MkdirAll(b.cacheDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create ref cache dir %q: %w", b.cacheDir, err)
 		}
-		if err := os.WriteFile(cachePath, raw, 0o600); err != nil {
+		if err := writeFileAtomic(cachePath, raw, 0o600); err != nil {
 			return nil, fmt.Errorf("write ref cache %q: %w", cachePath, err)
 		}
 	}
