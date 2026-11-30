@@ -13,8 +13,70 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      codeql_langs: ${{ steps.filter.outputs.codeql_langs }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_call'
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "workflow_call" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+
+          if [ -z "$base" ] \vert{}\vert{} [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed=$(git diff --name-only "$base" "${{ github.sha }}")
+          echo "Changed files:"
+          echo "$changed"
+
+          go_changed=false
+          actions_changed=false
+          if echo "$changed" \vert{} grep -qE '^(cmd\vert{}examples\vert{}internal)/\vert{}^(go\.mod\vert{}go\.sum\vert{}Makefile\vert{}\.golangci\.ya?ml\vert{}\.github/workflows/ci\.yml)$'; then
+            go_changed=true
+          fi
+          if echo "$changed" | grep -qE '^\.github/workflows/'; then
+            actions_changed=true
+          fi
+
+          langs="[]"
+          if [ "$go_changed" = "true" ] && [ "$actions_changed" = "true" ]; then
+            langs='["go","actions"]'
+          elif [ "$go_changed" = "true" ]; then
+            langs='["go"]'
+          elif [ "$actions_changed" = "true" ]; then
+            langs='["actions"]'
+          fi
+
+          echo "go=${go_changed}" >> "$GITHUB_OUTPUT"
+          echo "codeql_langs=${langs}" >> "$GITHUB_OUTPUT"
+
   lint:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -36,7 +98,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   test:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -101,6 +164,8 @@ jobs:
           retention-days: 7
 
   codeql:
+    needs: changes
+    if: needs.changes.outputs.codeql_langs != '[]'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -109,7 +174,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [go, actions]
+        language: ${{ fromJson(needs.changes.outputs.codeql_langs) }}
     steps:
       - uses: actions/checkout@v6
 
