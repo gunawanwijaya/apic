@@ -114,6 +114,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          tag_notes=""
+          if [ "$(git cat-file -t "refs/tags/${VERSION}" 2>/dev/null || true)" = "tag" ]; then
+            tag_notes=$(git tag -l --format='%(contents)' "${VERSION}")
+          fi
+
           notes_footer=$(printf '\n\n## Install / Upgrade (Go 1.26+)\n\n```bash\ngo get -tool %s/%s/cmd/apic@%s\n# or global binary:\ngo install %s/%s/cmd/apic@%s\n```\n' \
             "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}" \
             "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}")
@@ -126,7 +131,12 @@ jobs:
               --generate-notes \
               --latest
             existing_body=$(gh release view "${VERSION}" --json body -q .body)
-            printf '%s%s' "${existing_body}" "${notes_footer}" | gh release edit "${VERSION}" --notes-file -
+            {
+              if [ -n "${tag_notes}" ]; then
+                printf '%s\n\n' "${tag_notes}"
+              fi
+              printf '%s%s' "${existing_body}" "${notes_footer}"
+            } | gh release edit "${VERSION}" --notes-file -
           fi
 
       - name: Warm Go Module Proxy & Index GoDoc (pkg.go.dev)
