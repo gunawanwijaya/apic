@@ -254,10 +254,12 @@ func TestHardenedEndToEnd(t *testing.T) {
 	authCli.BaseURL = ts.URL
 
 	rec, err := authCli.CreateRecord(ctx, hardened.CreateRecordRequest{
-		Role:     hardened.RoleAdmin,
-		Nickname: nil,
-		Owner:    &hardened.Owner{Handle: "ada"},
-		Extra:    map[string]json.RawMessage{"k": json.RawMessage("123")},
+		Role: hardened.RoleAdmin,
+		Record: hardened.Record{
+			Nickname: nil,
+			Owner:    &hardened.Owner{Handle: "ada"},
+			Extra:    map[string]json.RawMessage{"k": json.RawMessage("123")},
+		},
 	})
 	if err != nil || rec.Nickname != nil || rec.Owner == nil || rec.Owner.Handle != "ada" || string(rec.Extra["k"]) != "123" {
 		t.Fatalf("CreateRecord mismatch: %+v err=%v", rec, err)

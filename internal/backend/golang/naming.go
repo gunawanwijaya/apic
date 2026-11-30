@@ -12,9 +12,18 @@ import (
 )
 
 var initialisms = map[string]string{
-	"id": "ID", "ids": "IDs", "url": "URL", "urls": "URLs",
-	"api": "API", "http": "HTTP", "https": "HTTPS", "ip": "IP",
-	"json": "JSON", "html": "HTML", "rgb": "RGB", "mime": "MIME",
+	"id": "ID", "ids": "IDs",
+	"url": "URL", "urls": "URLs",
+	"uri": "URI", "uris": "URIs",
+	"api": "API", "apis": "APIs",
+	"http": "HTTP", "https": "HTTPS",
+	"ip": "IP", "ips": "IPs",
+	"json": "JSON", "html": "HTML", "xml": "XML",
+	"rgb": "RGB", "mime": "MIME",
+	"uuid": "UUID", "uuids": "UUIDs",
+	"sql": "SQL", "ssh": "SSH", "tls": "TLS",
+	"tcp": "TCP", "udp": "UDP", "dns": "DNS",
+	"ttl": "TTL", "rpc": "RPC", "sse": "SSE",
 }
 
 var predeclaredGoIdents = map[string]bool{
@@ -31,20 +40,42 @@ func isValidSchemaGoIdent(name string) bool {
 	return token.IsIdentifier(name) && !predeclaredGoIdents[name]
 }
 
-func toExportedIdent(raw string) string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	if len(parts) == 0 {
-		return "Field"
+func splitIdentWords(s string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, string(cur))
+			cur = cur[:0]
+		}
 	}
+	runes := []rune(s)
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := cur[len(cur)-1]
+			nextIsLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if !unicode.IsUpper(prev) || nextIsLower {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
+}
+
+func formatIdentWords(words []string) string {
 	var b strings.Builder
-	for _, p := range parts {
-		if up, ok := initialisms[strings.ToLower(p)]; ok {
+	for _, w := range words {
+		if up, ok := initialisms[strings.ToLower(w)]; ok {
 			b.WriteString(up)
 			continue
 		}
-		runes := []rune(p)
+		runes := []rune(w)
 		runes[0] = unicode.ToUpper(runes[0])
 		b.WriteString(string(runes))
 	}
@@ -55,28 +86,20 @@ func toExportedIdent(raw string) string {
 	return out
 }
 
+func toExportedIdent(raw string) string {
+	words := splitIdentWords(raw)
+	if len(words) == 0 {
+		return "Field"
+	}
+	return formatIdentWords(words)
+}
+
 func toExportedMethod(opID string) string {
-	if opID == "" {
+	words := splitIdentWords(opID)
+	if len(words) == 0 {
 		return "Call"
 	}
-	runes := []rune(opID)
-	plainIdent := unicode.IsLetter(runes[0])
-	hasAlnum := false
-	for _, r := range runes {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			hasAlnum = true
-		} else {
-			plainIdent = false
-		}
-	}
-	if !hasAlnum {
-		return "Call"
-	}
-	if plainIdent {
-		runes[0] = unicode.ToUpper(runes[0])
-		return string(runes)
-	}
-	return toExportedIdent(opID)
+	return formatIdentWords(words)
 }
 
 func uniqueFieldName(base string, seen map[string]int) string {

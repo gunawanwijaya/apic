@@ -195,10 +195,12 @@ func TestComponentRefRoundTrip(t *testing.T) {
 
 	perPage := int64(25)
 	resp, err := cli.CreateRepo(context.Background(), CreateRepoRequest{
-		Org:        "acme",
-		PerPage:    &perPage,
-		ZetaName:   "compiler",
-		Visibility: VisibilityPrivate,
+		Org:     "acme",
+		PerPage: &perPage,
+		RepoInput: RepoInput{
+			ZetaName:   "compiler",
+			Visibility: VisibilityPrivate,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateRepo: %v", err)

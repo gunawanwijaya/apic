@@ -4,6 +4,9 @@ type {{ .RequestType }} struct {
 {{- range .RequestFields }}
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}
+{{- if .RequestEmbed }}
+	{{ .RequestEmbed }}
+{{- end }}
 }
 {{- if .HasUpload }}
 {{- if $.EnableClient }}

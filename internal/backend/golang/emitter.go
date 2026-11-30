@@ -90,7 +90,7 @@ func newEmitter(doc *openapi.Document, opts Options) *emitter {
 	if doc.Components != nil {
 		names := sortedKeys(doc.Components.Schemas)
 		for _, raw := range names {
-			if isValidSchemaGoIdent(raw) {
+			if isValidSchemaGoIdent(raw) && toExportedIdent(raw) == raw {
 				e.schemaGoNames[raw] = raw
 				e.schemaRawByGo[raw] = raw
 				e.usedNames[raw] = true
@@ -303,6 +303,46 @@ func (e *emitter) isFileSchemaRef(s *openapi.Schema) bool {
 	}
 	ts := e.doc.Components.Schemas[refName(s.Ref)]
 	return ts != nil && ts.XKind == "file"
+}
+
+func (e *emitter) schemaHasFile(s *openapi.Schema, visited map[*openapi.Schema]bool) bool {
+	if s == nil {
+		return false
+	}
+	if s.XKind == "file" || s.Format == "binary" {
+		return true
+	}
+	if visited == nil {
+		visited = make(map[*openapi.Schema]bool)
+	}
+	if visited[s] {
+		return false
+	}
+	visited[s] = true
+	if s.Ref != "" && e.doc.Components != nil {
+		if target := e.doc.Components.Schemas[refName(s.Ref)]; target != nil {
+			return e.schemaHasFile(target, visited)
+		}
+	}
+	if e.schemaHasFile(s.Items, visited) || e.schemaHasFile(s.AdditionalProperties, visited) {
+		return true
+	}
+	for _, prop := range s.Properties {
+		if e.schemaHasFile(prop, visited) {
+			return true
+		}
+	}
+	for _, sub := range s.AllOf {
+		if e.schemaHasFile(sub, visited) {
+			return true
+		}
+	}
+	for _, sub := range unionBranches(s) {
+		if e.schemaHasFile(sub, visited) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *emitter) branchSignature(s *openapi.Schema) string {

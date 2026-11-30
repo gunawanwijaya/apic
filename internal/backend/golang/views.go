@@ -284,6 +284,7 @@ type methodView struct {
 	QueryString            *queryStringView
 	RequestType            string
 	RequestFields          []fieldView
+	RequestEmbed           string
 	ResponseType           string
 	ResponseGoType         string
 	ResponseEmbedded       bool

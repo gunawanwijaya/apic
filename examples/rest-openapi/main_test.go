@@ -62,11 +62,13 @@ func TestRESTCRUDAuthStreamingEnumsAndWebhook(t *testing.T) {
 
 	created, err := cli.CreateTask(ctx, CreateTaskRequest{
 		IdempotencyKey: new("abc/123"),
-		Title:          "Ship v0.3",
-		Done:           new(false),
-		Priority:       new(TaskPriorityHigh),
-		Assignee:       nil,
-		Labels:         map[string]string{"milestone": "v0.3"},
+		CreateTaskInput: CreateTaskInput{
+			Title:    "Ship v0.3",
+			Done:     new(false),
+			Priority: new(TaskPriorityHigh),
+			Assignee: nil,
+			Labels:   map[string]string{"milestone": "v0.3"},
+		},
 	})
 	if err != nil || created.ID != "idem_abc/123" || created.Priority != TaskPriorityHigh || created.Assignee != nil {
 		t.Fatalf("CreateTask failed: %+v err=%v", created, err)

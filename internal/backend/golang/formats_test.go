@@ -202,9 +202,11 @@ func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	rec, err := cli.CreateRecord(ctx, CreateRecordRequest{
-		ID:      "550e8400-e29b-41d4-a716-446655440000",
-		BornOn:  born,
-		Payload: []byte("hello-bytes"),
+		ID: "550e8400-e29b-41d4-a716-446655440000",
+		RecordInput: RecordInput{
+			BornOn:  born,
+			Payload: []byte("hello-bytes"),
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateRecord: %v", err)
@@ -228,11 +230,13 @@ func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
 	// Explicit query Date & []byte
 	customDate := Date{Time: time.Date(2026, 7, 4, 0, 0, 0, 0, time.UTC)}
 	_, err = cli.CreateRecord(ctx, CreateRecordRequest{
-		ID:      "550e8400-e29b-41d4-a716-446655440000",
-		OnDate:  &customDate,
-		Sig:     []byte("custom-sig"),
-		BornOn:  born,
-		Payload: []byte("ok"),
+		ID:     "550e8400-e29b-41d4-a716-446655440000",
+		OnDate: &customDate,
+		Sig:    []byte("custom-sig"),
+		RecordInput: RecordInput{
+			BornOn:  born,
+			Payload: []byte("ok"),
+		},
 	})
 	if err != nil || gotDate != "2026-07-04" || gotSig != "custom-sig" {
 		t.Fatalf("explicit Date/byte query failed: err=%v date=%q sig=%q", err, gotDate, gotSig)

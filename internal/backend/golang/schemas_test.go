@@ -165,11 +165,13 @@ func TestRoundTrip(t *testing.T) {
 	cli.BaseURL = ts.URL
 
 	resp, err := cli.CreateItem(context.Background(), schema31.CreateItemRequest{
-		ID:       "1",
-		Status:   schema31.ItemStatusPending,
-		Nickname: nil,
-		Labels:   map[string]string{"env": "prod"},
-		Choice:   schema31.StringOrInt64{String: new("ok")},
+		Item: schema31.Item{
+			BaseMeta: schema31.BaseMeta{ID: "1"},
+			Status:   schema31.ItemStatusPending,
+			Nickname: nil,
+			Labels:   map[string]string{"env": "prod"},
+			Choice:   schema31.StringOrInt64{String: new("ok")},
+		},
 	})
 	if err != nil || resp.Result != schema31.ItemStatusDone {
 		t.Fatalf("CreateItem failed: resp=%+v err=%v", resp, err)

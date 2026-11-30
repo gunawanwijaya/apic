@@ -7,68 +7,6 @@ import (
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
-func parseServerSpec(servers []openapi.Server) serverSpecView {
-	if len(servers) == 0 || servers[0].URL == "" {
-		return serverSpecView{DefaultBaseURL: "http://localhost:8080"}
-	}
-	rawURL := strings.TrimRight(servers[0].URL, "/")
-	sv := serverSpecView{DefaultBaseURL: rawURL}
-
-	seenVars := make(map[string]bool)
-	scan := rawURL
-	for {
-		openIdx := strings.IndexByte(scan, '{')
-		if openIdx < 0 {
-			break
-		}
-		closeIdx := strings.IndexByte(scan[openIdx+1:], '}')
-		if closeIdx < 0 {
-			break
-		}
-		vName := scan[openIdx+1 : openIdx+1+closeIdx]
-		if vName != "" && !seenVars[vName] {
-			seenVars[vName] = true
-			sv.Variables = append(sv.Variables, vName)
-		}
-		scan = scan[openIdx+1+closeIdx+1:]
-	}
-
-	if schemeEnd := strings.Index(rawURL, "://"); schemeEnd >= 0 {
-		if _, pathPart, hasPath := strings.Cut(rawURL[schemeEnd+3:], "/"); hasPath {
-			firstSeg, _, _ := strings.Cut(pathPart, "/")
-			openIdx := strings.IndexByte(firstSeg, '{')
-			closeIdx := strings.IndexByte(firstSeg, '}')
-			if openIdx >= 0 && closeIdx > openIdx {
-				sv.HasPathToken = true
-				sv.SegmentPrefix = firstSeg[:openIdx]
-			}
-		}
-	}
-	return sv
-}
-
-func buildEnvelopeView(doc *openapi.Document) *envelopeView {
-	if doc.XEnvelope == nil {
-		return nil
-	}
-	prefix := strings.ToLower(strings.TrimSpace(doc.Info.Title))
-	if prefix == "" {
-		prefix = "api"
-	}
-	ev := &envelopeView{
-		ErrorPrefix:      prefix + " error",
-		OKField:          doc.XEnvelope.OKField,
-		ResultField:      doc.XEnvelope.ResultField,
-		ErrorCodeField:   doc.XEnvelope.ErrorCodeField,
-		DescriptionField: doc.XEnvelope.DescriptionField,
-		ParametersField:  doc.XEnvelope.ParametersField,
-	}
-	if ps := doc.XEnvelope.ParametersSchema; ps != "" && doc.Components != nil && doc.Components.Schemas[ps] != nil {
-		ev.ParametersType = ps
-	}
-	return ev
-}
-
 type resolvedResponse struct {
 	status     int
 	schema     *openapi.Schema
@@ -330,6 +268,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 
 			hasBody := false
 			bodyField := ""
+			reqEmbed := ""
 			formBody := false
 			textBody := false
 			textBodyField := ""
@@ -339,21 +278,36 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				if bodySchema != nil {
 					hasBody = true
 					formBody = bodyKind == "form"
-					bFields := e.buildBodyFields(reqName, bodySchema, seenFields)
-					if len(bFields) > 0 || formBody {
-						reqFields = append(reqFields, bFields...)
-					} else if isNonObjectBodySchema(bodySchema) {
-						rawBodySchema := bodySchema
-						if mt := e.lookupMediaType(op.RequestBody.Content, "application/json"); mt != nil && mt.Schema != nil {
-							rawBodySchema = mt.Schema
+					if !formBody {
+						if mt := e.lookupMediaType(op.RequestBody.Content, "application/json"); mt != nil && mt.Schema != nil && mt.Schema.Ref != "" &&
+							len(unionBranches(bodySchema)) == 0 && !e.isNamedEnumSchema(bodySchema) && bodySchema.XKind != "file" &&
+							!isNonObjectBodySchema(bodySchema) && (len(bodySchema.Properties) > 0 || len(bodySchema.AllOf) > 0) &&
+							!e.schemaHasFile(bodySchema, nil) {
+							refGo := e.goTypeName(refName(mt.Schema.Ref))
+							if seenFields[refGo] == 0 {
+								reqEmbed = refGo
+								bodyField = refGo
+								seenFields[refGo] = 1
+							}
 						}
-						bodyField = uniqueFieldName("Body", seenFields)
-						bodyReq := op.RequestBody != nil && op.RequestBody.Required
-						reqFields = append(reqFields, fieldView{
-							Name:    bodyField,
-							Type:    e.fieldGoType(reqName, "body", rawBodySchema, bodyReq, false),
-							JSONTag: "-",
-						})
+					}
+					if reqEmbed == "" {
+						bFields := e.buildBodyFields(reqName, bodySchema, seenFields)
+						if len(bFields) > 0 || formBody {
+							reqFields = append(reqFields, bFields...)
+						} else if isNonObjectBodySchema(bodySchema) {
+							rawBodySchema := bodySchema
+							if mt := e.lookupMediaType(op.RequestBody.Content, "application/json"); mt != nil && mt.Schema != nil {
+								rawBodySchema = mt.Schema
+							}
+							bodyField = uniqueFieldName("Body", seenFields)
+							bodyReq := op.RequestBody != nil && op.RequestBody.Required
+							reqFields = append(reqFields, fieldView{
+								Name:    bodyField,
+								Type:    e.fieldGoType(reqName, "body", rawBodySchema, bodyReq, false),
+								JSONTag: "-",
+							})
+						}
 					}
 				}
 			case "text":
@@ -430,6 +384,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				QueryString:            queryString,
 				RequestType:            reqName,
 				RequestFields:          reqFields,
+				RequestEmbed:           reqEmbed,
 				ResponseType:           respName,
 				ResponseGoType:         respGoType,
 				ResponseEmbedded:       embedded,

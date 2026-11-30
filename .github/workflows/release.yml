@@ -116,7 +116,7 @@ jobs:
         run: |
           tag_notes=""
           if [ "$(git cat-file -t "refs/tags/${VERSION}" 2>/dev/null || true)" = "tag" ]; then
-            tag_notes=$(git tag -l --format='%(contents)' "${VERSION}")
+            tag_notes=$(git tag -l --format='%(contents)' "${VERSION}" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
           fi
 
           notes_footer=$(printf '\n\n## Install / Upgrade (Go 1.26+)\n\n```bash\ngo get -tool %s/%s/cmd/apic@%s\n# or global binary:\ngo install %s/%s/cmd/apic@%s\n```\n' \
