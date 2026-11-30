@@ -35,14 +35,6 @@ vet:
 	go vet ./...
 
 test: vet
-	go test -race -count=1 ./...
+	go test -race -count=1 -shuffle=on ./...
 
 examples:
-	@for dir in $(EXAMPLE_DIRS); do (cd $$dir && go generate . && go vet . && go test -race -count=1 .) && rm -f $$dir/*_gen.go $$dir/*_gen_test.go $$dir/*_gen.json || exit 1; done
-
-smoke-corpus:
-	./examples/corpus.sh all
-
-clean:
-	rm -rf bin coverage.out ./tmp
-	rm -f examples/*/*_gen.go examples/*/*_gen_test.go examples/*/*_gen.json

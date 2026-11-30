@@ -23,7 +23,7 @@ import (
 	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
-// buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.5.0".
+// buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.7.1".
 var buildVersion = ""
 
 const maxRemoteToolOutput = 32 << 20
@@ -56,11 +56,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	switch args[0] {
 	case "convert":
-		if err := runConvert(args[1:], stdin, stdout, ui); err != nil {
+		if err := runConvert(args[1:], stdin, stdout, stderr, ui); err != nil {
 			return handleErr("apic convert", err)
 		}
 	case "generate":
-		if err := runGenerate(args[1:], stdin, stdout, ui); err != nil {
+		if err := runGenerate(args[1:], stdin, stdout, stderr, ui); err != nil {
 			return handleErr("apic generate", err)
 		}
 	case "version", "-v", "--version":
@@ -75,7 +75,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runConvert(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI) error {
+func runConvert(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *termui.UI) error {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	to := fs.String("to", "", "Required target protocol@version (e.g. openapi@3.2, openapi@3.1)")
@@ -85,7 +85,14 @@ func runConvert(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI)
 	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
 	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stderr)
+			return nil
+		}
+		return usageError{msg: err.Error()}
+	}
+	if fs.NArg() > 0 {
+		return usageError{msg: fmt.Sprintf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))}
 	}
 
 	proto, ver, err := parseTargetToken(*to)
@@ -136,7 +143,7 @@ func runConvert(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI)
 		OpenAPI string `json:"openapi"`
 	}
 	_ = json.Unmarshal(upgraded, &hdr)
-	if err := writeOutput(*out, payload, stdout, func() {
+	return writeOutput(*out, payload, stdout, func() {
 		ui.Info("converted spec",
 			slog.String("in", displayPath(*in, "stdin")),
 			slog.String("out", displayPath(*out, "stdout")),
@@ -144,13 +151,10 @@ func runConvert(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI)
 			slog.Int("bytes", len(payload)),
 			slog.String("elapsed", time.Since(start).Round(time.Millisecond).String()),
 		)
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
-func runGenerate(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI) error {
+func runGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *termui.UI) error {
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	in := fs.String("in", "", "Input OpenAPI 3.2.x JSON/YAML path (omit or '-' for stdin)")
@@ -162,10 +166,21 @@ func runGenerate(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI
 	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
 	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stderr)
+			return nil
+		}
+		return usageError{msg: err.Error()}
+	}
+	if fs.NArg() > 0 {
+		return usageError{msg: fmt.Sprintf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))}
 	}
 
 	compMap, err := parseComponents(*components)
+	if err != nil {
+		return err
+	}
+	methodList, err := parseMethods(*methods)
 	if err != nil {
 		return err
 	}
@@ -188,11 +203,6 @@ func runGenerate(args []string, stdin io.Reader, stdout io.Writer, ui *termui.UI
 	})
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", displayPath(*in, "stdin"), err)
-	}
-
-	var methodList []string
-	if strings.TrimSpace(*methods) != "" {
-		methodList = strings.Split(*methods, ",")
 	}
 
 	code, err := golang.Generate(doc, golang.Options{
@@ -412,6 +422,32 @@ func parseComponents(raw string) (map[string]bool, error) {
 		default:
 			return nil, fmt.Errorf("unknown component %q (valid: client, server, webhook, none)", p)
 		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty -components value %q (valid: client, server, webhook, none)", raw)
+	}
+	return out, nil
+}
+
+func parseMethods(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(trimmed, ",") {
+		m := strings.TrimSpace(part)
+		if m == "" {
+			continue
+		}
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty -methods value %q", raw)
 	}
 	return out, nil
 }

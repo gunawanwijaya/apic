@@ -31,6 +31,12 @@ func TestConvertGeneratePipesStrict32AndComponents(t *testing.T) {
           }
         }
       }
+    },
+    "/ping": {
+      "get": {
+        "operationId": "ping",
+        "responses": { "204": { "description": "No Content" } }
+      }
     }
   },
   "components": {
@@ -67,21 +73,21 @@ func TestConvertGeneratePipesStrict32AndComponents(t *testing.T) {
 		t.Fatalf("expected strict 3.2 rejection with convert hint, got code=%d stderr=%s", code, stderr.String())
 	}
 
-	// Pipe: YAML stdin -> convert -to openapi@3.2 (infers YAML on stdout) -> generate stdin -> stdout Go SDK!
+	// Pipe: YAML stdin -> convert -to openapi@3.2 -> generate stdin with trimmed/deduped -methods -> stdout Go SDK
 	var convertedBuf, genBuf bytes.Buffer
 	stderr.Reset()
-	if code := run([]string{"convert", "-to", "openapi@3.2"}, bytes.NewReader(raw31), &convertedBuf, &stderr); code != 0 {
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", "-", "-out", "-"}, bytes.NewReader(raw31), &convertedBuf, &stderr); code != 0 {
 		t.Fatalf("pipe convert failed: code=%d stderr=%s", code, stderr.String())
 	}
 	if !strings.Contains(convertedBuf.String(), "openapi: 3.2.1") {
 		t.Fatalf("expected sniffed YAML on stdout, got:\n%s", convertedBuf.String())
 	}
 	stderr.Reset()
-	if code := run([]string{"generate", "-pkg", "demo", "-components", "client,webhook", "-methods", "getMe"}, &convertedBuf, &genBuf, &stderr); code != 0 {
+	if code := run([]string{"generate", "-in", "-", "-out", "-", "-pkg", "demo", "-components", "client, webhook", "-methods", " getMe , getMe "}, &convertedBuf, &genBuf, &stderr); code != 0 {
 		t.Fatalf("pipe generate failed: code=%d stderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(genBuf.String(), "package demo") {
-		t.Fatalf("expected Go SDK on stdout, got:\n%s", genBuf.String())
+	if !strings.Contains(genBuf.String(), "package demo") || strings.Contains(genBuf.String(), "Ping(") {
+		t.Fatalf("expected filtered Go SDK on stdout, got:\n%s", genBuf.String())
 	}
 
 	// Pipe JSON stdin -> convert -to openapi@3.2 -> JSON stdout
@@ -94,12 +100,15 @@ func TestConvertGeneratePipesStrict32AndComponents(t *testing.T) {
 		t.Fatalf("expected JSON on stdout, got:\n%s", jsonOut.String())
 	}
 
-	// Component flag validation
+	// Component & method flag validation
 	genPath := filepath.Join(tmp, "sdk_gen.go")
-	for _, badComp := range []string{"invalid", "none,client"} {
+	for _, badComp := range []string{"invalid", "none,client", " , "} {
 		if code := run([]string{"generate", "-in", specPath, "-out", genPath, "-components", badComp}, nil, &stdout, &stderr); code != 1 {
 			t.Fatalf("expected error for -components %q, got %d", badComp, code)
 		}
+	}
+	if code := run([]string{"generate", "-in", specPath, "-out", genPath, "-methods", " , "}, nil, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected error for empty -methods, got %d", code)
 	}
 	if code := run([]string{"generate", "-in", specPath, "-out", genPath, "-components", "none"}, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("generate -components none failed: %d", code)
@@ -126,37 +135,34 @@ func TestRemoteToolScriptAndCache(t *testing.T) {
 	rootSpec := "openapi: 3.2.1\ninfo:\n  title: RemoteRef\n  version: '1.0'\npaths:\n  /x:\n    get:\n      operationId: getX\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://private.example.test/item.yaml'\n"
 	inPath := filepath.Join(tmp, "root.yaml")
 	outPath := filepath.Join(tmp, "bundled.json")
+	genOutPath := filepath.Join(tmp, "remote_gen.go")
 	cacheDir := filepath.Join(tmp, ".apic-cache", "refs")
 	_ = os.WriteFile(inPath, []byte(rootSpec), 0o600)
 
 	var stdout, stderr bytes.Buffer
-	// Rejects -remote-tool builtin
 	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", "builtin"}, nil, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected builtin rejection, got code=%d stderr=%s", code, stderr.String())
 	}
 
-	// Failing remote tool surfaces stderr message
 	stderr.Reset()
 	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", failScriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "auth denied") {
 		t.Fatalf("expected failing script stderr message, got code=%d stderr=%s", code, stderr.String())
 	}
 
-	// Cold fetch via ref.sh
+	// Cold fetch via convert, warm cache hit via generate, then -refresh via generate
 	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("convert with ref.sh failed: code=%d stderr=%s", code, stderr.String())
 	}
-	// Warm cache hit (ref.sh not invoked again)
-	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("convert cached failed: code=%d stderr=%s", code, stderr.String())
+	if code := run([]string{"generate", "-in", inPath, "-out", genOutPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("generate warm cache failed: code=%d stderr=%s", code, stderr.String())
 	}
 	b, _ := os.ReadFile(counterFile)
 	if lines := strings.Count(string(b), "\n"); lines != 1 {
-		t.Fatalf("expected 1 remote tool call across 2 runs, got %d", lines)
+		t.Fatalf("expected 1 remote tool call across convert + cached generate, got %d", lines)
 	}
 
-	// Refresh forces second fetch
-	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir, "-refresh"}, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("convert -refresh failed: code=%d stderr=%s", code, stderr.String())
+	if code := run([]string{"generate", "-in", inPath, "-out", genOutPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir, "-refresh"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("generate -refresh failed: code=%d stderr=%s", code, stderr.String())
 	}
 	b, _ = os.ReadFile(counterFile)
 	if lines := strings.Count(string(b), "\n"); lines != 2 {
@@ -184,17 +190,21 @@ func TestCLIDispatchErrorsAndHelpers(t *testing.T) {
 		{"removed-gen-short", []string{"gen"}, 2},
 		{"removed-diff", []string{"diff"}, 2},
 		{"help", []string{"--help"}, 0},
+		{"convert-help", []string{"convert", "-h"}, 0},
+		{"generate-help", []string{"generate", "--help"}, 0},
 		{"version", []string{"version"}, 0},
 		{"convert-missing-to", []string{"convert", "-in", validPath}, 2},
 		{"convert-bad-to-token", []string{"convert", "-to", "openapi3.2", "-in", validPath}, 2},
+		{"convert-bad-flag", []string{"convert", "-nope"}, 2},
+		{"convert-extra-arg", []string{"convert", "-to", "openapi@3.2", validPath}, 2},
+		{"generate-bad-flag", []string{"generate", "-nope"}, 2},
+		{"generate-extra-arg", []string{"generate", validPath}, 2},
 		{"convert-bad-proto", []string{"convert", "-to", "proto@3", "-in", validPath}, 1},
 		{"convert-bad-ext", []string{"convert", "-to", "openapi@3.2", "-in", validPath, "-out", filepath.Join(tmp, "x.txt")}, 1},
 		{"convert-missing-in", []string{"convert", "-to", "openapi@3.2", "-in", missingPath, "-out", outPath}, 1},
 		{"convert-bad-json", []string{"convert", "-to", "openapi@3.2", "-in", badPath, "-out", outPath}, 1},
-		{"convert-bad-flag", []string{"convert", "-nope"}, 1},
 		{"generate-missing", []string{"generate", "-in", missingPath}, 1},
 		{"generate-bad-json", []string{"generate", "-in", badPath}, 1},
-		{"generate-bad-flag", []string{"generate", "-nope"}, 1},
 		{"generate-builtin-tool", []string{"generate", "-in", validPath, "-remote-tool", "builtin"}, 1},
 	}
 	for _, tc := range cases {
@@ -221,13 +231,13 @@ func TestCLIDispatchErrorsAndHelpers(t *testing.T) {
 func TestFormatVersion(t *testing.T) {
 	info := &debug.BuildInfo{
 		GoVersion: "go1.26.0",
-		Main:      debug.Module{Version: "v0.5.0"},
+		Main:      debug.Module{Version: "v0.7.1"},
 		Settings: []debug.BuildSetting{
 			{Key: "vcs.revision", Value: "0123456789abcdef9999"},
 			{Key: "vcs.modified", Value: "true"},
 		},
 	}
-	if got := formatVersion(info, true); got != "apic v0.5.0 (0123456789ab-dirty, go1.26.0)" {
+	if got := formatVersion(info, true); got != "apic v0.7.1 (0123456789ab-dirty, go1.26.0)" {
 		t.Fatalf("got %q", got)
 	}
 	if fallback := formatVersion(nil, false); !strings.HasPrefix(fallback, "apic dev (") {

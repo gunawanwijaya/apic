@@ -48,8 +48,20 @@ func runBin(bin string, stdin io.Reader, args ...string) (stdout, stderr string,
 func TestCLIBinaryContract(t *testing.T) {
 	bin := buildAPICBinary(t)
 
-	t.Run("UsageAndExitCode2", func(t *testing.T) {
-		for _, args := range [][]string{{}, {"unknown-cmd"}, {"upgrade"}, {"spec"}, {"gen"}, {"diff"}, {"convert"}} {
+	t.Run("UsageHelpAndExitCodes", func(t *testing.T) {
+		for _, args := range [][]string{
+			{},
+			{"unknown-cmd"},
+			{"upgrade"},
+			{"spec"},
+			{"gen"},
+			{"diff"},
+			{"convert"},
+			{"convert", "-badflag"},
+			{"convert", "-to", "openapi@3.2", "stray.json"},
+			{"generate", "-badflag"},
+			{"generate", "stray.json"},
+		} {
 			stdout, stderr, code := runBin(bin, nil, args...)
 			if code != 2 {
 				t.Fatalf("args=%v: exit=%d, want 2 (stderr=%q)", args, code, stderr)
@@ -59,6 +71,13 @@ func TestCLIBinaryContract(t *testing.T) {
 			}
 			if !strings.Contains(stderr, "Usage:") || !strings.Contains(stderr, "apic generate") || strings.Contains(stderr, "apic diff") {
 				t.Fatalf("args=%v: unexpected Usage on stderr: %q", args, stderr)
+			}
+		}
+
+		for _, helpArgs := range [][]string{{"help"}, {"-h"}, {"--help"}, {"convert", "-h"}, {"generate", "--help"}} {
+			stdout, stderr, code := runBin(bin, nil, helpArgs...)
+			if code != 0 || stdout != "" || !strings.Contains(stderr, "Usage:") {
+				t.Fatalf("args=%v: code=%d stdout=%q stderr=%q", helpArgs, code, stdout, stderr)
 			}
 		}
 	})
@@ -72,11 +91,13 @@ func TestCLIBinaryContract(t *testing.T) {
 		}
 	})
 
-	t.Run("ConvertGeneratePipeAndDeterminism", func(t *testing.T) {
+	t.Run("ConvertGenerateFlagMatrixAndDeterminism", func(t *testing.T) {
 		tmp := t.TempDir()
 		inPath := filepath.Join(tmp, "swagger.json")
-		upPath := filepath.Join(tmp, "openapi.json")
-		upPath2 := filepath.Join(tmp, "openapi2.json")
+		upJSON := filepath.Join(tmp, "openapi.json")
+		upJSON2 := filepath.Join(tmp, "openapi2.json")
+		upYAML := filepath.Join(tmp, "openapi.yaml")
+		upYML := filepath.Join(tmp, "openapi31.yml")
 		modDir := filepath.Join(tmp, "sdkmod")
 		_ = os.MkdirAll(modDir, 0o755)
 		_ = os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module example.com/clisdk\n\ngo 1.26\n"), 0o600)
@@ -96,6 +117,13 @@ func TestCLIBinaryContract(t *testing.T) {
 						"ship_date": { "type": "string", "format": "date" },
 						"retries": { "type": "integer", "default": 2 }
 					}
+				},
+				"AuditEntry": {
+					"type": "object",
+					"required": ["msg"],
+					"properties": {
+						"msg": { "type": "string" }
+					}
 				}
 			},
 			"paths": {
@@ -109,6 +137,14 @@ func TestCLIBinaryContract(t *testing.T) {
 							"200": { "description": "ok", "schema": { "$ref": "#/definitions/Order" } }
 						}
 					}
+				},
+				"/audits": {
+					"get": {
+						"operationId": "listAudits",
+						"responses": {
+							"200": { "description": "ok", "schema": { "type": "array", "items": { "$ref": "#/definitions/AuditEntry" } } }
+						}
+					}
 				}
 			}
 		}`
@@ -120,17 +156,25 @@ func TestCLIBinaryContract(t *testing.T) {
 			t.Fatalf("expected strict 3.2 rejection on Swagger 2.0: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 
-		// Convert twice and verify idempotency + structured stderr logs (stdout empty when -out file)
-		stdout, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.2", "-in", inPath, "-out", upPath)
+		// Convert to .json, .yaml, and 3.1 .yml + verify idempotency
+		stdout, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.2", "-in", inPath, "-out", upJSON)
 		if code != 0 || stdout != "" || !strings.Contains(stderr, "target=openapi@3.2.1") {
-			t.Fatalf("convert #1 failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			t.Fatalf("convert JSON #1 failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
-		_, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.2", "-in", upPath, "-out", upPath2)
+		_, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.2", "-in", upJSON, "-out", upJSON2)
 		if code != 0 {
-			t.Fatalf("convert #2 failed: code=%d stderr=%q", code, stderr)
+			t.Fatalf("convert JSON #2 failed: code=%d stderr=%q", code, stderr)
 		}
-		b1, _ := os.ReadFile(upPath)
-		b2, _ := os.ReadFile(upPath2)
+		_, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.2", "-in", inPath, "-out", upYAML)
+		if code != 0 {
+			t.Fatalf("convert YAML failed: code=%d stderr=%q", code, stderr)
+		}
+		_, stderr, code = runBin(bin, nil, "convert", "-to", "openapi@3.1", "-in", upYAML, "-out", upYML)
+		if code != 0 || !strings.Contains(stderr, "target=openapi@3.1.1") {
+			t.Fatalf("convert 3.1 YML failed: code=%d stderr=%q", code, stderr)
+		}
+		b1, _ := os.ReadFile(upJSON)
+		b2, _ := os.ReadFile(upJSON2)
 		if !bytes.Equal(b1, b2) {
 			t.Fatalf("convert not idempotent across CLI invocations")
 		}
@@ -145,38 +189,55 @@ func TestCLIBinaryContract(t *testing.T) {
 			t.Fatalf("piped generate failed: code=%d stderr=%q", code, stderr)
 		}
 
-		// Generate full SDK twice and verify byte-identical output + clean go vet/build
-		gen1 := filepath.Join(modDir, "sdk_gen.go")
-		gen2 := filepath.Join(tmp, "sdk_gen_copy.go")
-		stdout, stderr, code = runBin(bin, nil, "generate", "-in", upPath, "-out", gen1, "-pkg", "clisdk")
+		// Generate from JSON and YAML inputs and verify byte-for-byte identical Go output
+		genFromJSON := filepath.Join(modDir, "sdk_gen.go")
+		genFromYAML := filepath.Join(tmp, "sdk_from_yaml.go")
+		stdout, stderr, code = runBin(bin, nil, "generate", "-in", upJSON, "-out", genFromJSON, "-pkg", "clisdk")
 		if code != 0 || stdout != "" || !strings.Contains(stderr, "generated Go SDK") {
-			t.Fatalf("generate #1 failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			t.Fatalf("generate JSON failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
-		_, stderr, code = runBin(bin, nil, "generate", "-in", upPath, "-out", gen2, "-pkg", "clisdk")
+		_, stderr, code = runBin(bin, nil, "generate", "-in", upYAML, "-out", genFromYAML, "-pkg", "clisdk")
 		if code != 0 {
-			t.Fatalf("generate #2 failed: code=%d stderr=%q", code, stderr)
+			t.Fatalf("generate YAML failed: code=%d stderr=%q", code, stderr)
 		}
-		g1, _ := os.ReadFile(gen1)
-		g2, _ := os.ReadFile(gen2)
+		g1, _ := os.ReadFile(genFromJSON)
+		g2, _ := os.ReadFile(genFromYAML)
 		if !bytes.Equal(g1, g2) || !bytes.Equal(g1, []byte(pipedGo)) {
-			t.Fatalf("generate output not deterministic across file & pipe invocations")
+			t.Fatalf("generate output not deterministic across JSON, YAML, and stdin pipe invocations")
 		}
 
-		contractFile := filepath.Join(modDir, "contract", "contract_gen.go")
-		_, stderr, code = runBin(bin, nil, "generate", "-in", upPath, "-out", contractFile, "-pkg", "contract", "-components", "none")
-		if code != 0 {
-			t.Fatalf("generate contract failed: code=%d stderr=%q", code, stderr)
+		// Generate every -components & -methods combination into subpackages and compile all together
+		subTargets := []struct {
+			pkg   string
+			args  []string
+			prune string
+		}{
+			{"cnone", []string{"-components", "none"}, "NewClient"},
+			{"cclient", []string{"-components", "client"}, "NewServer"},
+			{"cserver", []string{"-components", "server"}, "NewClient"},
+			{"cwebhook", []string{"-components", "webhook"}, "NewClient"},
+			{"cboth", []string{"-components", "client,server"}, ""},
+			{"morder", []string{"-methods", "getOrder"}, "AuditEntry"},
+			{"maudit", []string{"-components", "client", "-methods", "listAudits"}, "Order"},
+		}
+		for _, st := range subTargets {
+			outFile := filepath.Join(modDir, st.pkg, st.pkg+"_gen.go")
+			args := append([]string{"generate", "-in", upJSON, "-out", outFile, "-pkg", st.pkg}, st.args...)
+			if _, stderr, code = runBin(bin, nil, args...); code != 0 {
+				t.Fatalf("generate %s failed: code=%d stderr=%q", st.pkg, code, stderr)
+			}
+			rawGo, _ := os.ReadFile(outFile)
+			if st.prune != "" && strings.Contains(string(rawGo), st.prune) {
+				t.Fatalf("%s: expected %q to be pruned", st.pkg, st.prune)
+			}
 		}
 
-		vetCmd := exec.Command("go", "vet", "./...")
-		vetCmd.Dir = modDir
-		if out, err := vetCmd.CombinedOutput(); err != nil {
-			t.Fatalf("go vet on CLI-generated SDK failed: %v\n%s", err, out)
-		}
-		buildCmd := exec.Command("go", "build", "./...")
-		buildCmd.Dir = modDir
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			t.Fatalf("go build on CLI-generated SDK failed: %v\n%s", err, out)
+		for _, goArgs := range [][]string{{"vet", "./..."}, {"build", "./..."}} {
+			cmd := exec.Command("go", goArgs...)
+			cmd.Dir = modDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("go %v on CLI-generated matrix failed: %v\n%s", goArgs, err, out)
+			}
 		}
 	})
 }

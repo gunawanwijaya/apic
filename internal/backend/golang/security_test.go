@@ -19,7 +19,7 @@ func TestSecuritySchemesClientTransportsAndServerAuth(t *testing.T) {
 		"info": { "title": "Auth API", "version": "1.0.0" },
 		"security": [
 			{ "bearerAuth": [] },
-			{ "headerKey": [] },
+			{ "headerKeyTransport": [] },
 			{ "queryKey": [] },
 			{ "cookieKey": [] }
 		],
@@ -31,6 +31,30 @@ func TestSecuritySchemesClientTransportsAndServerAuth(t *testing.T) {
 					"responses": {
 						"200": {
 							"description": "OK",
+							"content": { "application/json": { "schema": { "type": "string" } } }
+						}
+					}
+				}
+			},
+			"/optional": {
+				"get": {
+					"operationId": "getOptional",
+					"security": [{ "bearerAuth": [] }, {}],
+					"responses": {
+						"200": {
+							"description": "Optional",
+							"content": { "application/json": { "schema": { "type": "string" } } }
+						}
+					}
+				}
+			},
+			"/unsupported": {
+				"get": {
+					"operationId": "getUnsupported",
+					"security": [{ "mtlsAuth": [] }],
+					"responses": {
+						"200": {
+							"description": "Unsupported fallback",
 							"content": { "application/json": { "schema": { "type": "string" } } }
 						}
 					}
@@ -58,15 +82,31 @@ func TestSecuritySchemesClientTransportsAndServerAuth(t *testing.T) {
 						}
 					}
 				}
+			},
+			"/oauth": {
+				"get": {
+					"operationId": "getOAuth",
+					"security": [{ "oauth2Auth": ["read"] }, { "openIdAuth": [] }],
+					"responses": {
+						"200": {
+							"description": "OAuth/OIDC",
+							"content": { "application/json": { "schema": { "type": "string" } } }
+						}
+					}
+				}
 			}
 		},
 		"components": {
 			"securitySchemes": {
-				"bearerAuth": { "type": "http", "scheme": "bearer" },
-				"basicAuth":  { "type": "http", "scheme": "basic" },
-				"headerKey":  { "type": "apiKey", "in": "header", "name": "X-API-Key" },
-				"queryKey":   { "type": "apiKey", "in": "query",  "name": "api_key" },
-				"cookieKey":  { "type": "apiKey", "in": "cookie", "name": "session_id" }
+				"bearerAuth":         { "type": "http", "scheme": "bearer" },
+				"basicAuth":          { "type": "http", "scheme": "basic" },
+				"oauth2Auth":         { "type": "oauth2" },
+				"openIdAuth":         { "type": "openIdConnect", "openIdConnectUrl": "https://auth.example.com/.well-known/openid-configuration" },
+				"headerKeyTransport": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+				"queryKey":           { "type": "apiKey", "in": "query",  "name": "api_key" },
+				"cookieKey":          { "type": "apiKey", "in": "cookie", "name": "session_id" },
+				"badApiKey":          { "type": "apiKey", "in": "path",   "name": "bad" },
+				"mtlsAuth":           { "type": "mutualTLS" }
 			}
 		}
 	}`
@@ -75,6 +115,7 @@ func TestSecuritySchemesClientTransportsAndServerAuth(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawSpec), &doc); err != nil {
 		t.Fatalf("Unmarshal spec: %v", err)
 	}
+	doc.Components.SecuritySchemes["nilScheme"] = nil
 
 	fullCode, err := golang.Generate(&doc, golang.Options{Package: "authapi"})
 	if err != nil {
@@ -130,9 +171,13 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 	srv := authapi.NewServer(authapi.Handlers{
 		Auth: func(ctx context.Context, c authapi.AuthCredentials) (context.Context, error) {
 			switch {
+			case c.Oauth2Auth == "oa_tok":
+				return context.WithValue(ctx, principalKey{}, "oauth2:"+c.OperationID), nil
+			case c.OpenIDAuth == "oidc_tok":
+				return context.WithValue(ctx, principalKey{}, "oidc:"+c.OperationID), nil
 			case c.BearerAuth == "tok_123":
 				return context.WithValue(ctx, principalKey{}, "bearer:"+c.OperationID), nil
-			case c.HeaderKey == "hk_1":
+			case c.HeaderKeyTransport == "hk_1":
 				return context.WithValue(ctx, principalKey{}, "header:"+c.OperationID), nil
 			case c.QueryKey == "qk_1":
 				return context.WithValue(ctx, principalKey{}, "query:"+c.OperationID), nil
@@ -147,6 +192,12 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 		Health: func(_ context.Context, _ authapi.HealthRequest) (authapi.HealthResponse, error) {
 			return authapi.HealthResponse{Result: "ok"}, nil
 		},
+		GetOptional: func(_ context.Context, _ authapi.GetOptionalRequest) (authapi.GetOptionalResponse, error) {
+			return authapi.GetOptionalResponse{Result: "anon"}, nil
+		},
+		GetUnsupported: func(_ context.Context, _ authapi.GetUnsupportedRequest) (authapi.GetUnsupportedResponse, error) {
+			return authapi.GetUnsupportedResponse{Result: "noop"}, nil
+		},
 		GetMe: func(ctx context.Context, _ authapi.GetMeRequest) (authapi.GetMeResponse, error) {
 			p, _ := ctx.Value(principalKey{}).(string)
 			return authapi.GetMeResponse{Result: p}, nil
@@ -154,6 +205,10 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 		GetAdmin: func(ctx context.Context, _ authapi.GetAdminRequest) (authapi.GetAdminResponse, error) {
 			p, _ := ctx.Value(principalKey{}).(string)
 			return authapi.GetAdminResponse{Result: p}, nil
+		},
+		GetOAuth: func(ctx context.Context, _ authapi.GetOAuthRequest) (authapi.GetOAuthResponse, error) {
+			p, _ := ctx.Value(principalKey{}).(string)
+			return authapi.GetOAuthResponse{Result: p}, nil
 		},
 	})
 
@@ -171,20 +226,22 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 		return c
 	}
 
-	// 1. Public route (security: []) succeeds with no credentials
-	h, err := newCli(nil).Health(ctx, authapi.HealthRequest{})
-	if err != nil || h.Result != "ok" {
+	if h, err := newCli(nil).Health(ctx, authapi.HealthRequest{}); err != nil || h.Result != "ok" {
 		t.Fatalf("Health failed: %+v err=%v", h, err)
 	}
+	if o, err := newCli(nil).GetOptional(ctx, authapi.GetOptionalRequest{}); err != nil || o.Result != "anon" {
+		t.Fatalf("GetOptional failed: %+v err=%v", o, err)
+	}
+	if u, err := newCli(nil).GetUnsupported(ctx, authapi.GetUnsupportedRequest{}); err != nil || u.Result != "noop" {
+		t.Fatalf("GetUnsupported failed: %+v err=%v", u, err)
+	}
 
-	// 2. Protected route rejects missing credentials with 401
-	_, err = newCli(nil).GetMe(ctx, authapi.GetMeRequest{})
+	_, err := newCli(nil).GetMe(ctx, authapi.GetMeRequest{})
 	var apiErr *authapi.APIError
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 APIError, got %v", err)
 	}
 
-	// 3. Bearer dynamic TokenFunc
 	me, err := newCli(authapi.BearerAuthTransport{
 		Base:      baseRT,
 		TokenFunc: func(context.Context) (string, error) { return "tok_123", nil },
@@ -193,12 +250,11 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 		t.Fatalf("Bearer GetMe failed: %+v err=%v", me, err)
 	}
 
-	// 4. API key in header, query, and cookie
 	for _, tc := range []struct {
 		rt   http.RoundTripper
 		want string
 	}{
-		{authapi.HeaderKeyTransport{Base: baseRT, Key: "hk_1"}, "header:getMe"},
+		{authapi.HeaderKeyTransport{Base: baseRT, KeyFunc: func(context.Context) (string, error) { return "hk_1", nil }}, "header:getMe"},
 		{authapi.QueryKeyTransport{Base: baseRT, Key: "qk_1"}, "query:getMe"},
 		{authapi.CookieKeyTransport{Base: baseRT, Key: "ck_1"}, "cookie:getMe"},
 	} {
@@ -208,14 +264,28 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 		}
 	}
 
-	// 5. Route-scoped basicAuth rejects valid bearer token and accepts basicAuth
-	_, err = newCli(authapi.BearerAuthTransport{Base: baseRT, Token: "tok_123"}).GetAdmin(ctx, authapi.GetAdminRequest{})
+	_, err = newCli(authapi.HeaderKeyTransport{Base: baseRT, Key: "hk_1"}).GetAdmin(ctx, authapi.GetAdminRequest{})
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 when calling basicAuth route with bearer, got %v", err)
+		t.Fatalf("expected 401 when calling basicAuth route with apiKey, got %v", err)
 	}
-	adm, err := newCli(authapi.BasicAuthTransport{Base: baseRT, Username: "root", Password: "s3cr3t"}).GetAdmin(ctx, authapi.GetAdminRequest{})
+	adm, err := newCli(authapi.BasicAuthTransport{
+		Base:            baseRT,
+		CredentialsFunc: func(context.Context) (string, string, error) { return "root", "s3cr3t", nil },
+	}).GetAdmin(ctx, authapi.GetAdminRequest{})
 	if err != nil || adm.Result != "basic:getAdmin" {
 		t.Fatalf("BasicAuth GetAdmin failed: %+v err=%v", adm, err)
+	}
+
+	oa, err := newCli(authapi.Oauth2AuthTransport{Base: baseRT, Token: "oa_tok"}).GetOAuth(ctx, authapi.GetOAuthRequest{})
+	if err != nil || oa.Result != "oauth2:getOAuth" {
+		t.Fatalf("OAuth2 GetOAuth failed: %+v err=%v", oa, err)
+	}
+	oidc, err := newCli(authapi.OpenIDAuthTransport{
+		Base:      baseRT,
+		TokenFunc: func(context.Context) (string, error) { return "oidc_tok", nil },
+	}).GetOAuth(ctx, authapi.GetOAuthRequest{})
+	if err != nil || oidc.Result != "oidc:getOAuth" {
+		t.Fatalf("OIDC GetOAuth failed: %+v err=%v", oidc, err)
 	}
 }
 `

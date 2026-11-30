@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -225,8 +226,9 @@ func TestBundleSwagger2YAMLShard(t *testing.T) {
 
 func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 	remoteFixtures := map[string]string{
-		"https://specs.example.test/schemas/item.yaml": "type: object\nproperties:\n  tag:\n    \x24ref: './tag.json#/Tag'\n",
-		"https://specs.example.test/schemas/tag.json":  `{"Tag":{"type":"string"}}`,
+		"https://specs.example.test/schemas/item.yaml":    "type: object\nproperties:\n  tag:\n    \x24ref: './tag.json#/Tag'\n  num:\n    \x24ref: './99-code.yaml'\n",
+		"https://specs.example.test/schemas/tag.json":     `{"Tag":{"type":"string"}}`,
+		"https://specs.example.test/schemas/99-code.yaml": "type: integer\n",
 	}
 	calls := 0
 	fetcher := func(_ context.Context, rawURL string) ([]byte, error) {
@@ -237,45 +239,56 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 		return nil, fmt.Errorf("not found: %s", rawURL)
 	}
 
-	remoteSpec := "openapi: 3.2.1\ninfo:\n  title: Remote\n  version: '1.0'\npaths:\n  /i:\n    get:\n      operationId: getI\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://specs.example.test/schemas/item.yaml'\n"
+	remoteSpec := "openapi: 3.2.1\ninfo:\n  title: Remote\n  version: '1.0'\npaths:\n  /i:\n    get:\n      operationId: getI\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://specs.example.test/schemas/item.yaml#/'\n"
 
-	// Disabled by default (nil RemoteFetcher)
 	if _, err := openapi.ParseAndUpgrade([]byte(remoteSpec), openapi.UpgradeOptions{}); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected remote disabled error, got %v", err)
 	}
 
-	// Enabled via RemoteFetcher + disk CacheDir
 	cacheDir := filepath.Join(t.TempDir(), ".apic-cache", "refs")
 	opts := openapi.UpgradeOptions{RemoteFetcher: fetcher, CacheDir: cacheDir}
 	doc, err := openapi.ParseStrict32([]byte(remoteSpec), opts)
 	if err != nil {
 		t.Fatalf("ParseStrict32 remote #1: %v", err)
 	}
-	if doc.Components.Schemas["Item"] == nil || doc.Components.Schemas["Tag"] == nil {
-		t.Fatalf("expected Item and relative remote Tag hoisted, got %+v", doc.Components.Schemas)
+	if doc.Components.Schemas["Item"] == nil || doc.Components.Schemas["Tag"] == nil || doc.Components.Schemas["Schema99Code"] == nil {
+		t.Fatalf("expected Item, Tag, and Schema99Code hoisted, got %+v", doc.Components.Schemas)
 	}
-	if calls != 2 {
-		t.Fatalf("expected 2 remote fetches on cold cache, got %d", calls)
+	if calls != 3 {
+		t.Fatalf("expected 3 remote fetches on cold cache, got %d", calls)
 	}
 
-	// Second run hits cache -> 0 additional fetcher calls
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("expected 3 cache entries, got %d (err=%v)", len(entries), err)
+	}
+	for _, ent := range entries {
+		if strings.HasSuffix(ent.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file in cacheDir: %s", ent.Name())
+		}
+		if runtime.GOOS != "windows" {
+			info, statErr := ent.Info()
+			if statErr != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("cache file %s perm = %v (err=%v), want 0600", ent.Name(), info.Mode().Perm(), statErr)
+			}
+		}
+	}
+
 	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
 		t.Fatalf("ParseStrict32 remote #2 (cached): %v", err)
 	}
-	if calls != 2 {
+	if calls != 3 {
 		t.Fatalf("expected 0 additional fetches on warm cache, got %d total", calls)
 	}
 
-	// RefreshCache bypasses cache -> 2 more fetches
 	opts.RefreshCache = true
 	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
 		t.Fatalf("ParseStrict32 remote #3 (refresh): %v", err)
 	}
-	if calls != 4 {
-		t.Fatalf("expected 4 total fetches after RefreshCache, got %d", calls)
+	if calls != 6 {
+		t.Fatalf("expected 6 total fetches after RefreshCache, got %d", calls)
 	}
 
-	// ParseStrict32 rejects Swagger 2.0, OpenAPI 3.0, OpenAPI 3.1, and missing version
 	for _, bad := range []string{
 		`{"swagger":"2.0","info":{"title":"Old","version":"1"}}`,
 		`{"openapi":"3.0.3","info":{"title":"Old","version":"1"}}`,
@@ -287,11 +300,11 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 		}
 	}
 
-	// Error cases
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "cycleA.yaml"), "\x24ref: './cycleB.yaml'\n")
 	writeFile(t, filepath.Join(dir, "cycleB.yaml"), "\x24ref: './cycleA.yaml'\n")
 	writeFile(t, filepath.Join(dir, "arr.json"), `[{"ok":true}]`)
+	writeFile(t, filepath.Join(dir, "bad.yaml"), "foo: \"unterminated\n")
 
 	errCases := []struct {
 		name    string
@@ -299,36 +312,20 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 		opts    openapi.UpgradeOptions
 		wantErr string
 	}{
-		{
-			name:    "missing-basedir",
-			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n",
-			opts:    openapi.UpgradeOptions{},
-			wantErr: "requires BaseDir",
-		},
-		{
-			name:    "circular-pathitem",
-			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './cycleA.yaml'\n",
-			opts:    openapi.UpgradeOptions{BaseDir: dir},
-			wantErr: "circular external",
-		},
-		{
-			name:    "bad-pointer",
-			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/99'\n",
-			opts:    openapi.UpgradeOptions{BaseDir: dir},
-			wantErr: "out of range",
-		},
-		{
-			name:    "bad-scheme",
-			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'ftp://example.com/a.yaml'\n",
-			opts:    openapi.UpgradeOptions{BaseDir: dir},
-			wantErr: "unsupported URI scheme",
-		},
-		{
-			name:    "fetcher-error",
-			spec:    "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'https://specs.example.test/missing.yaml'\n",
-			opts:    openapi.UpgradeOptions{RemoteFetcher: fetcher},
-			wantErr: "not found",
-		},
+		{"missing-basedir", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{}, "requires BaseDir"},
+		{"missing-local-file", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './nope.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "read external"},
+		{"malformed-yaml", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './bad.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "parse external"},
+		{"circular-pathitem", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './cycleA.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "circular external"},
+		{"bad-pointer-syntax", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#bad'\n", openapi.UpgradeOptions{BaseDir: dir}, "invalid JSON pointer"},
+		{"bad-pointer-index", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/99'\n", openapi.UpgradeOptions{BaseDir: dir}, "out of range"},
+		{"pointer-not-found", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/missing'\n", openapi.UpgradeOptions{BaseDir: dir}, "not found"},
+		{"pointer-non-container", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/ok/deep'\n", openapi.UpgradeOptions{BaseDir: dir}, "non-container"},
+		{"bad-scheme", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'ftp://example.com/a.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "unsupported URI scheme"},
+		{"fetcher-error", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'https://specs.example.test/missing.yaml'\n", openapi.UpgradeOptions{RemoteFetcher: fetcher}, "not found"},
+		{"remote-relative-disabled", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml"}, "disabled"},
+		{"remote-bad-base-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{BaseURL: "://bad", RemoteFetcher: fetcher}, "invalid base URL"},
+		{"remote-bad-rel-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: '%zz'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml", RemoteFetcher: fetcher}, "invalid relative"},
+		{"remote-bad-resolved-scheme", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'mailto:ops@example.com'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml", RemoteFetcher: fetcher}, "unsupported resolved scheme"},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -336,5 +333,64 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 				t.Fatalf("got err=%v, want %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestBundleContainmentAndSizeLimits(t *testing.T) {
+	parent := t.TempDir()
+	baseDir := filepath.Join(parent, "workspace")
+	writeFile(t, filepath.Join(parent, "secret.yaml"), "type: string\n")
+	writeFile(t, filepath.Join(baseDir, "inside.yaml"), "type: object\nproperties:\n  ok:\n    type: boolean\n---\ntype: string\n")
+	writeFile(t, filepath.Join(baseDir, "punct.json"), `{"---":{"type":"string"}}`)
+
+	hugePath := filepath.Join(baseDir, "huge.yaml")
+	writeFile(t, hugePath, "type: string\n")
+	if err := os.Truncate(hugePath, (32<<20)+1); err != nil {
+		t.Fatalf("truncate huge.yaml: %v", err)
+	}
+
+	makeSpec := func(ref string) []byte {
+		return []byte("openapi: 3.2.1\ninfo: {title: T, version: '1'}\ncomponents:\n  schemas:\n    Inside:\n      type: string\n    S:\n      type: object\n      properties:\n        x:\n          \x24ref: '" + ref + "'\n")
+	}
+
+	for _, badRef := range []string{"../secret.yaml", "./sub/../../secret.yaml", "/etc/passwd"} {
+		if _, err := openapi.ParseAndUpgrade(makeSpec(badRef), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "escapes BaseDir") {
+			t.Fatalf("ref %q: got err=%v, want escapes BaseDir", badRef, err)
+		}
+	}
+
+	if _, err := openapi.ParseAndUpgrade(makeSpec("./huge.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
+		t.Fatalf("huge local ref: got err=%v, want exceeds max size", err)
+	}
+
+	hugeFetcher := func(_ context.Context, _ string) ([]byte, error) {
+		return make([]byte, (32<<20)+1), nil
+	}
+	if _, err := openapi.ParseAndUpgrade(makeSpec("https://specs.example.test/huge.yaml"), openapi.UpgradeOptions{RemoteFetcher: hugeFetcher}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
+		t.Fatalf("huge remote ref: got err=%v, want exceeds max size", err)
+	}
+
+	doc, err := openapi.ParseAndUpgrade(makeSpec("./punct.json#/---"), openapi.UpgradeOptions{BaseDir: baseDir})
+	if err != nil || doc.Components.Schemas["ExternalSchema"] == nil {
+		t.Fatalf("expected ExternalSchema fallback, got %+v err=%v", doc, err)
+	}
+
+	writeFile(t, filepath.Join(baseDir, "inside.yaml"), "type: object\nproperties:\n  ok:\n    type: boolean\n")
+	doc, err = openapi.ParseAndUpgrade(makeSpec("./inside.yaml"), openapi.UpgradeOptions{BaseDir: baseDir})
+	if err != nil || doc.Components.Schemas["Inside2"] == nil {
+		t.Fatalf("expected collision-resolved Inside2, got %+v err=%v", doc, err)
+	}
+
+	aliasLink := filepath.Join(baseDir, "alias.yaml")
+	if err := os.Symlink(filepath.Join(baseDir, "inside.yaml"), aliasLink); err == nil {
+		if _, err := openapi.ParseAndUpgrade(makeSpec("./alias.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err != nil {
+			t.Fatalf("internal symlink failed: %v", err)
+		}
+		escapeLink := filepath.Join(baseDir, "escape.yaml")
+		if err := os.Symlink(filepath.Join(parent, "secret.yaml"), escapeLink); err == nil {
+			if _, err := openapi.ParseAndUpgrade(makeSpec("./escape.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "escapes BaseDir") {
+				t.Fatalf("escaping symlink: got err=%v, want escapes BaseDir", err)
+			}
+		}
 	}
 }

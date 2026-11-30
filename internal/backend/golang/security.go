@@ -56,6 +56,13 @@ func (e *emitter) parseSecurityScheme(key string, sc *openapi.SecurityScheme, se
 				PassField:     uniqueFieldName(ident+"Password", seenFields),
 			}, true
 		}
+	case "oauth2", "openidconnect":
+		return securitySchemeView{
+			Key:           key,
+			Kind:          "bearer",
+			TransportName: e.uniqueTypeName(tBase),
+			FieldName:     uniqueFieldName(ident, seenFields),
+		}, true
 	case "apikey":
 		in := strings.ToLower(strings.TrimSpace(sc.In))
 		if sc.Name == "" || (in != "header" && in != "query" && in != "cookie") {

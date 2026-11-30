@@ -48,6 +48,9 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 		if err != nil {
 			return fmt.Errorf("resolve base dir %q: %w", opts.BaseDir, err)
 		}
+		if realDir, evalErr := filepath.EvalSymlinks(absDir); evalErr == nil {
+			absDir = realDir
+		}
 		b.rootLoc = docLocation{dir: absDir}
 	}
 

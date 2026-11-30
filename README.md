@@ -7,15 +7,15 @@
 
 `apic` is a 100% pure-Go (`stdlib`-only) compiler that upgrades **Swagger 2.0** and **OpenAPI 3.0 / 3.1 / 3.2** specifications (JSON or YAML 1.2) into canonical **OpenAPI 3.2.1** documents and compiles them into **single-file, zero-dependency Go SDKs**.
 
-Most OpenAPI generators drag dozens of transitive packages into your `go.mod`, choke on real-world vendor YAML quirks, or dump hundreds of loosely-typed files into your repo. `apic` ships **zero external dependencies** in its own binary *and* in every SDK it generates—implementing YAML 1.2 Core Schema parsing, multi-file `$ref` bundling, `x-www-form-urlencoded` encoding, `iter.Seq2` SSE/NDJSON streaming, and `io.Pipe` multipart uploads purely on Go's standard library.
+Most OpenAPI generators drag dozens of transitive packages into your `go.mod`, choke on real-world vendor YAML quirks, or dump hundreds of loosely-typed files into your repo. `apic` ships **zero external dependencies** in its own binary *and* in every SDK it generates—implementing YAML 1.2 Core Schema parsing, workspace-contained multi-file `$ref` bundling, `x-www-form-urlencoded` encoding, `iter.Seq2` SSE/NDJSON streaming, and `io.Pipe` multipart uploads purely on Go's standard library.
 
 ---
 
 ## Why `apic`
 
-* **One File In, One File Out, Zero `go.mod` Pollution:** Emits a single `gofmt`-formatted `*_gen.go` file containing domain types, a symmetric `API` interface, `*Client`, `http.RoundTripper` auth transports, typed `4xx`/`5xx`/RFC 9457 `ProblemDetails` errors, and a concurrency-safe `*Server` + `Webhook` `http.Handler`.
+* **One File In, One File Out, Zero `go.mod` Pollution:** Emits a single `gofmt`-formatted `*_gen.go` file with idiomatic Go initialisms, embedded `$ref` request/response structs, a symmetric `API` interface, `*Client`, `http.RoundTripper` auth transports (`http` Bearer/Basic, `apiKey`, `oauth2`, `openIdConnect` with dynamic credential hooks), typed `4xx`/`5xx`/RFC 9457 `ProblemDetails` errors, and a concurrency-safe `*Server` + `Webhook` `http.Handler`.
 * **Clean Two-Stage Compiler (`convert` -> `generate`):** Normalize messy Swagger `2.0` or OpenAPI `3.0`/`3.1` YAML shards once via `apic convert -to openapi@3.2`, then compile strict OpenAPI `3.2.x` into Go via `apic generate`—either committed for clean PR diffs or piped in memory via `stdin`/`stdout`.
-* **Hermeic by Default, Pluggable for Remote `$ref`s:** `apic` never imports `net/http` or touches credentials during compilation. When an upstream spec references remote URLs, pass an executable fetcher (`-remote-tool ./examples/ref.sh`) backed by deterministic disk caching under `.apic-cache/refs`.
+* **Hermetic by Default, Hardened for External `$ref`s:** `apic` never imports `net/http` or touches credentials during compilation, enforces `BaseDir` workspace containment (including symlink checks) and 32 MiB bounded reads on local `$ref`s, and resolves remote URLs only via an explicit `-remote-tool ./examples/ref.sh` backed by atomic `0600` disk caching under `.apic-cache/refs`.
 * **Tree-Shaking & Layer Selection:** Compiling a massive vendor spec like GitHub or Stripe for three endpoints? Pass `-methods getPetById,uploadFile` to prune unreachable schemas and `-components client` (or `none` for types/interface only) to emit strictly what your binary needs.
 
 ---
@@ -108,7 +108,7 @@ func run(ctx context.Context) error {
 	fmt.Printf("found %d available pets\n", len(avail.Result))
 
 	// 2. Path params + embedded response struct (GET /pet/{petId})
-	pet, err := cli.GetPetById(ctx, petstore.GetPetByIdRequest{PetId: 42})
+	pet, err := cli.GetPetByID(ctx, petstore.GetPetByIDRequest{PetID: 42})
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func run(ctx context.Context) error {
 	// 3. Zero-reflect streaming multipart upload (POST /pet/{petId}/uploadImage)
 	img := bytes.NewReader([]byte("...jpeg-bytes..."))
 	_, err = cli.UploadFile(ctx, petstore.UploadFileRequest{
-		PetId: 42,
+		PetID: 42,
 		File:  &petstore.InputFile{Filename: "bark.jpg", Reader: img},
 	})
 	return err
@@ -128,9 +128,9 @@ Need an in-process test double or production HTTP router? `NewServer` wires ever
 
 ```go
 srv := petstore.NewServer(petstore.Handlers{
-	GetPetById: func(ctx context.Context, req petstore.GetPetByIdRequest) (petstore.GetPetByIdResponse, error) {
-		return petstore.GetPetByIdResponse{
-			Pet: petstore.Pet{ID: &req.PetId, Name: "achilles", PhotoUrls: []string{}},
+	GetPetByID: func(ctx context.Context, req petstore.GetPetByIDRequest) (petstore.GetPetByIDResponse, error) {
+		return petstore.GetPetByIDResponse{
+			Pet: petstore.Pet{ID: &req.PetID, Name: "achilles", PhotoURLs: []string{}},
 		}, nil
 	},
 })
@@ -150,7 +150,7 @@ http.ListenAndServe(":8080", srv)
 | **OpenAPI 3.0** | `3.0.0` – `3.0.4` | JSON, YAML 1.2 | Upgrades `nullable: true` to type unions/nullable schemas, normalizes `exclusiveMinimum`/`Maximum`, bundles local `$ref` shards, and lifts component `parameters`, `requestBodies`, `responses`, and `headers`. |
 | **OpenAPI 3.1** | `3.1.0` – `3.1.1` | JSON, YAML 1.2 | Hoists JSON Schema 2020-12 `$defs` into `#/components/schemas/`, preserves boolean schemas (`true`/`false`), handles `const` discriminators, and normalizes multi-type arrays (`["string", "null"]`). |
 | **OpenAPI 3.2** | `3.2.0` – `3.2.1` | JSON, YAML 1.2 | Native target for `apic generate`: supports HTTP `QUERY`, `additionalOperations`, `in: "querystring"`, SSE/NDJSON/JSON-Seq `itemSchema` streaming (`iter.Seq2`), and `discriminator.defaultMapping`. |
-| **External `$ref`s** | All above | Local & Remote | Local relative file `$ref`s bundle offline automatically; remote `https://` `$ref`s execute via `-remote-tool ./examples/ref.sh` with SHA-keyed caching in `.apic-cache/refs`. |
+| **External `$ref`s** | All above | Local & Remote | Local relative file `$ref`s bundle offline within `BaseDir` containment; remote `https://` `$ref`s execute via `-remote-tool ./examples/ref.sh` with atomic SHA-keyed caching in `.apic-cache/refs`. |
 
 ### Battle-Tested Real-World API Corpus (`make smoke-corpus`)
 

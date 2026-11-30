@@ -30,15 +30,24 @@ func (t {{ .TransportName }}) RoundTrip(req *http.Request) (*http.Response, erro
 {{- else if eq .Kind "basic" }}
 // {{ .TransportName }} attaches HTTP Basic credentials via http.RoundTripper.
 type {{ .TransportName }} struct {
-	Base     http.RoundTripper
-	Username string
-	Password string
+	Base            http.RoundTripper
+	Username        string
+	Password        string
+	CredentialsFunc func(context.Context) (username, password string, err error)
 }
 
 func (t {{ .TransportName }}) RoundTrip(req *http.Request) (*http.Response, error) {
+	user, pass := t.Username, t.Password
+	if user == "" && pass == "" && t.CredentialsFunc != nil {
+		var err error
+		user, pass, err = t.CredentialsFunc(req.Context())
+		if err != nil {
+			return nil, err
+		}
+	}
 	r := req.Clone(req.Context())
-	if t.Username != "" || t.Password != "" {
-		r.SetBasicAuth(t.Username, t.Password)
+	if user != "" || pass != "" {
+		r.SetBasicAuth(user, pass)
 	}
 	base := t.Base
 	if base == nil {
@@ -49,21 +58,30 @@ func (t {{ .TransportName }}) RoundTrip(req *http.Request) (*http.Response, erro
 {{- else if eq .Kind "apiKey" }}
 // {{ .TransportName }} attaches API key credentials ({{ .In }} {{ .ParamName }}) via http.RoundTripper.
 type {{ .TransportName }} struct {
-	Base http.RoundTripper
-	Key  string
+	Base    http.RoundTripper
+	Key     string
+	KeyFunc func(context.Context) (string, error)
 }
 
 func (t {{ .TransportName }}) RoundTrip(req *http.Request) (*http.Response, error) {
+	key := t.Key
+	if key == "" && t.KeyFunc != nil {
+		var err error
+		key, err = t.KeyFunc(req.Context())
+		if err != nil {
+			return nil, err
+		}
+	}
 	r := req.Clone(req.Context())
-	if t.Key != "" {
+	if key != "" {
 {{- if eq .In "header" }}
-		r.Header.Set({{ printf "%q" .ParamName }}, t.Key)
+		r.Header.Set({{ printf "%q" .ParamName }}, key)
 {{- else if eq .In "query" }}
 		q := r.URL.Query()
-		q.Set({{ printf "%q" .ParamName }}, t.Key)
+		q.Set({{ printf "%q" .ParamName }}, key)
 		r.URL.RawQuery = q.Encode()
 {{- else if eq .In "cookie" }}
-		r.AddCookie(&http.Cookie{Name: {{ printf "%q" .ParamName }}, Value: t.Key})
+		r.AddCookie(&http.Cookie{Name: {{ printf "%q" .ParamName }}, Value: key})
 {{- end }}
 	}
 	base := t.Base

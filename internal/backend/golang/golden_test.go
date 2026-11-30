@@ -177,6 +177,28 @@ func TestGoldenSDKSnapshots(t *testing.T) {
 	}
 }
 
+func TestGenerateOptionsAndFormatError(t *testing.T) {
+	t.Parallel()
+	doc, err := openapi.ParseAndUpgrade([]byte(goldenSpec), openapi.UpgradeOptions{})
+	if err != nil {
+		t.Fatalf("ParseAndUpgrade: %v", err)
+	}
+
+	defOut, err := golang.Generate(doc, golang.Options{})
+	if err != nil {
+		t.Fatalf("Generate default package: %v", err)
+	}
+	if !bytes.Contains(defOut, []byte("\npackage sdk\n")) {
+		t.Fatalf("expected default package sdk in output")
+	}
+
+	badPkg := "sdk\n" + strings.Repeat("// pad\n", 60) + "var 123bad"
+	_, err = golang.Generate(doc, golang.Options{Package: badPkg})
+	if err == nil || !strings.Contains(err.Error(), "gofmt generated source") || !strings.Contains(err.Error(), "lines omitted") {
+		t.Fatalf("expected gofmt snippet error, got %v", err)
+	}
+}
+
 func firstLineDiff(want, got string) string {
 	wl := strings.Split(want, "\n")
 	gl := strings.Split(got, "\n")

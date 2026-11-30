@@ -74,15 +74,63 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 	if curr.dir == "" {
 		return docLocation{}, "", fmt.Errorf("external $ref %q requires BaseDir", ref)
 	}
-	p := target
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(curr.dir, p)
-	}
-	abs, err := filepath.Abs(filepath.Clean(p))
+	abs, err := resolveLocalRefPath(b.rootLoc.dir, curr.dir, target, ref)
 	if err != nil {
-		return docLocation{}, "", fmt.Errorf("resolve $ref path %q: %w", ref, err)
+		return docLocation{}, "", err
 	}
 	return docLocation{external: true, filePath: abs, dir: filepath.Dir(abs)}, ptr, nil
+}
+
+func isWithinBaseDir(baseDir, targetPath string) bool {
+	rel, err := filepath.Rel(baseDir, targetPath)
+	if err != nil {
+		return false
+	}
+	return rel != "." && filepath.IsLocal(rel)
+}
+
+func evalPathSymlinks(p string) (string, error) {
+	real, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		return real, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	if _, lerr := os.Lstat(p); lerr == nil {
+		return "", err
+	}
+	parentDir := filepath.Dir(p)
+	if parentDir == p {
+		return p, nil
+	}
+	realParent, err := evalPathSymlinks(parentDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(realParent, filepath.Base(p)), nil
+}
+
+func resolveLocalRefPath(rootDir, currDir, target, ref string) (string, error) {
+	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, `\`) {
+		return "", fmt.Errorf("external $ref %q escapes BaseDir", ref)
+	}
+	joined := filepath.Join(currDir, filepath.FromSlash(target))
+	abs, err := filepath.Abs(filepath.Clean(joined))
+	if err != nil {
+		return "", fmt.Errorf("resolve $ref path %q: %w", ref, err)
+	}
+	if !isWithinBaseDir(rootDir, abs) {
+		return "", fmt.Errorf("external $ref %q escapes BaseDir", ref)
+	}
+	realAbs, err := evalPathSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve $ref symlinks %q: %w", ref, err)
+	}
+	if !isWithinBaseDir(rootDir, realAbs) {
+		return "", fmt.Errorf("external $ref %q escapes BaseDir via symlink", ref)
+	}
+	return realAbs, nil
 }
 
 func readFileBounded(path string, maxBytes int64) ([]byte, error) {
