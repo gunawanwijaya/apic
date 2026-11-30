@@ -35,7 +35,7 @@ func (_apicRuntime) writeServerResult(w http.ResponseWriter, status int, res any
 }
 {{- end }}
 
-func (_apicRuntime) writeServerError(s *Server, w http.ResponseWriter, r *http.Request, err error) {
+func (_apicRuntime) writeServerError(s *_apicServer, w http.ResponseWriter, r *http.Request, err error) {
 {{- if .HasTypedErrors }}
 	var statusErr _apicStatusError
 	if errors.As(err, &statusErr) {
@@ -56,8 +56,8 @@ func (_apicRuntime) writeServerError(s *Server, w http.ResponseWriter, r *http.R
 	w.Header().Set("Content-Type", "application/json")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
-		if fn := s._onError.Load(); fn != nil && *fn != nil {
-			(*fn)(r, err)
+		if s.onError != nil {
+			s.onError(r, err)
 		}
 		apiErr = &APIError{ErrorCode: http.StatusInternalServerError, Description: "internal server error"}
 	}

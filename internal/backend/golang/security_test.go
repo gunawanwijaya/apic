@@ -127,8 +127,8 @@ type principalKey struct{}
 
 func TestSecuritySchemesRoundTrip(t *testing.T) {
 	t.Parallel()
-	srv := authapi.NewServer().
-		Auth(func(ctx context.Context, c authapi.AuthCredentials) (context.Context, error) {
+	srv := authapi.NewServer(authapi.Handlers{
+		Auth: func(ctx context.Context, c authapi.AuthCredentials) (context.Context, error) {
 			switch {
 			case c.BearerAuth == "tok_123":
 				return context.WithValue(ctx, principalKey{}, "bearer:"+c.OperationID), nil
@@ -143,18 +143,19 @@ func TestSecuritySchemesRoundTrip(t *testing.T) {
 			default:
 				return nil, &authapi.APIError{ErrorCode: http.StatusUnauthorized, Description: "bad creds"}
 			}
-		}).
-		Health(func(_ context.Context, _ authapi.HealthRequest) (authapi.HealthResponse, error) {
+		},
+		Health: func(_ context.Context, _ authapi.HealthRequest) (authapi.HealthResponse, error) {
 			return authapi.HealthResponse{Result: "ok"}, nil
-		}).
-		GetMe(func(ctx context.Context, _ authapi.GetMeRequest) (authapi.GetMeResponse, error) {
+		},
+		GetMe: func(ctx context.Context, _ authapi.GetMeRequest) (authapi.GetMeResponse, error) {
 			p, _ := ctx.Value(principalKey{}).(string)
 			return authapi.GetMeResponse{Result: p}, nil
-		}).
-		GetAdmin(func(ctx context.Context, _ authapi.GetAdminRequest) (authapi.GetAdminResponse, error) {
+		},
+		GetAdmin: func(ctx context.Context, _ authapi.GetAdminRequest) (authapi.GetAdminResponse, error) {
 			p, _ := ctx.Value(principalKey{}).(string)
 			return authapi.GetAdminResponse{Result: p}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

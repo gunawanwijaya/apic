@@ -289,22 +289,8 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 
 			seenFields := make(map[string]int)
 			var reqFields []fieldView
-			var reqDefaults []defaultGetterView
 			var pathParams, queryParams, headerParams, cookieParams []paramView
 			var queryString *queryStringView
-
-			addParamDefault := func(pv paramView) {
-				if pv.DefaultExpr == "" || pv.Required || pv.IsSlice {
-					return
-				}
-				reqDefaults = append(reqDefaults, defaultGetterView{
-					MethodName:  pv.GoName + "OrDefault",
-					FieldName:   pv.GoName,
-					ReturnType:  pv.ElemType,
-					DefaultExpr: pv.DefaultExpr,
-					IsBytes:     pv.IsBytes,
-				})
-			}
 
 			for _, p := range mergeParameters(item.Parameters, op.Parameters) {
 				if p.In == "querystring" {
@@ -316,7 +302,6 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 					for _, ep := range expParams {
 						queryParams = append(queryParams, ep)
 						e.trackParam(ep)
-						addParamDefault(ep)
 					}
 					reqFields = append(reqFields, expFields...)
 					continue
@@ -341,7 +326,6 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 					cookieParams = append(cookieParams, pv)
 				}
 				e.trackParam(pv)
-				addParamDefault(pv)
 			}
 
 			hasBody := false
@@ -354,9 +338,7 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				if bodySchema != nil {
 					hasBody = true
 					formBody = bodyKind == "form"
-					bFields, bDefaults := e.buildBodyFieldsWithDefaults(reqName, bodySchema, seenFields)
-					reqFields = append(reqFields, bFields...)
-					reqDefaults = append(reqDefaults, bDefaults...)
+					reqFields = append(reqFields, e.buildBodyFields(reqName, bodySchema, seenFields)...)
 				}
 			case "text":
 				hasBody = true
@@ -431,7 +413,6 @@ func (e *emitter) buildMethods(securitySchemes []securitySchemeView) []methodVie
 				QueryString:            queryString,
 				RequestType:            reqName,
 				RequestFields:          reqFields,
-				RequestDefaults:        reqDefaults,
 				ResponseType:           respName,
 				ResponseGoType:         respGoType,
 				ResponseEmbedded:       embedded,

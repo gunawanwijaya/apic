@@ -335,8 +335,8 @@ func TestCoverageMatrixRoundTrip(t *testing.T) {
 	day := Date{Time: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
 	now := time.Date(2026, 11, 29, 15, 4, 5, 0, time.UTC)
 
-	srv := NewServer().
-		PostRichFormByDByBByFByOkByLvl(func(ctx context.Context, req PostRichFormByDByBByFByOkByLvlRequest) (PostRichFormByDByBByFByOkByLvlResponse, error) {
+	srv := NewServer(Handlers{
+		PostRichFormByDByBByFByOkByLvl: func(ctx context.Context, req PostRichFormByDByBByFByOkByLvlRequest) (PostRichFormByDByBByFByOkByLvlResponse, error) {
 			if req.S == "teapot" {
 				return PostRichFormByDByBByFByOkByLvlResponse{}, NewStatusError(http.StatusTeapot, VendorErr{VendorCode: "BREW"})
 			}
@@ -369,26 +369,26 @@ func TestCoverageMatrixRoundTrip(t *testing.T) {
 				XBool:  true,
 				XLvl:   &lvl,
 			}, nil
-		}).
-		QsRequired(func(ctx context.Context, req QsRequiredRequest) (QsRequiredResponse, error) {
+		},
+		QsRequired: func(ctx context.Context, req QsRequiredRequest) (QsRequiredResponse, error) {
 			if req.ReqQs.Term != "go" {
 				t.Errorf("req_qs term = %q", req.ReqQs.Term)
 			}
 			return QsRequiredResponse{}, nil
-		}).
-		QsInline(func(ctx context.Context, req QsInlineRequest) (QsInlineResponse, error) {
+		},
+		QsInline: func(ctx context.Context, req QsInlineRequest) (QsInlineResponse, error) {
 			if req.K != "val" {
 				t.Errorf("inline qs k = %q", req.K)
 			}
 			return QsInlineResponse{}, nil
-		}).
-		QsFreeForm(func(ctx context.Context, req QsFreeFormRequest) (QsFreeFormResponse, error) {
+		},
+		QsFreeForm: func(ctx context.Context, req QsFreeFormRequest) (QsFreeFormResponse, error) {
 			if req.FreeQs["foo"] != "bar" {
 				t.Errorf("free_qs = %v", req.FreeQs)
 			}
 			return QsFreeFormResponse{}, nil
-		}).
-		UploadRich(func(ctx context.Context, req UploadRichRequest) (UploadRichResponse, error) {
+		},
+		UploadRich: func(ctx context.Context, req UploadRichRequest) (UploadRichResponse, error) {
 			files, ok := req.Bundle.Value.(MediaBundleInputFileSlice)
 			if !ok || len(files) != 1 {
 				t.Fatalf("expected MediaBundleInputFileSlice len 1, got %#v", req.Bundle.Value)
@@ -404,7 +404,8 @@ func TestCoverageMatrixRoundTrip(t *testing.T) {
 				Body:        io.NopCloser(bytes.NewReader([]byte("%PDF-1.7"))),
 				ContentType: "application/pdf",
 			}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -460,11 +461,8 @@ func TestCoverageMatrixRoundTrip(t *testing.T) {
 	if _, ok := res.PktRev.Value.(PacketOther); !ok {
 		t.Fatalf("expected PacketOther, got %#v", res.PktRev.Value)
 	}
-	if res.Bag.FStrOrDefault() != "hi" || res.Bag.FIntOrDefault() != 42 || res.Bag.FFltOrDefault() != 3.5 ||
-		!res.Bag.FBoolOrDefault() || res.Bag.FDateOrDefault().String() != "2026-06-01" ||
-		res.Bag.FTimeOrDefault().Year() != 2026 || string(res.Bag.FByteOrDefault()) != "abc" ||
-		res.Bag.FEnumOrDefault() != IntLevelVal2 || res.Bag.FSnumOrDefault() != StrKindAlpha {
-		t.Fatalf("DefaultsBag getters failed")
+	if res.Bag == nil {
+		t.Fatalf("expected non-nil DefaultsBag")
 	}
 
 	// Vendor +json error & ProblemDetails2 (collision-avoided) 5XX error

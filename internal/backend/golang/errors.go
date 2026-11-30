@@ -1,6 +1,7 @@
 package golang
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,4 +145,40 @@ func (e *emitter) buildMethodErrors(goName string, op *openapi.Operation) (exact
 	sort.Slice(exact, func(i, j int) bool { return exact[i].StatusCode < exact[j].StatusCode })
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i].RangeClass < ranges[j].RangeClass })
 	return exact, ranges, def
+}
+
+func dedupErrorDecoders(methods []methodView) []errorDecoderView {
+	byKey := make(map[string]string)
+	var decoders []errorDecoderView
+	for i := range methods {
+		m := &methods[i]
+		if !m.HasTypedErrors() {
+			continue
+		}
+		var kb strings.Builder
+		for _, ec := range m.ExactErrors {
+			fmt.Fprintf(&kb, "e:%d=%s;", ec.StatusCode, ec.GoType)
+		}
+		for _, rc := range m.RangeErrors {
+			fmt.Fprintf(&kb, "r:%d=%s;", rc.RangeClass, rc.GoType)
+		}
+		if m.DefaultError != nil {
+			fmt.Fprintf(&kb, "d:%s;", m.DefaultError.GoType)
+		}
+		key := kb.String()
+		if fn, ok := byKey[key]; ok {
+			m.ErrorDecoderFunc = fn
+			continue
+		}
+		fn := fmt.Sprintf("_apicErrDec%d", len(decoders)+1)
+		byKey[key] = fn
+		m.ErrorDecoderFunc = fn
+		decoders = append(decoders, errorDecoderView{
+			FuncName:     fn,
+			ExactErrors:  m.ExactErrors,
+			RangeErrors:  m.RangeErrors,
+			DefaultError: m.DefaultError,
+		})
+	}
+	return decoders
 }

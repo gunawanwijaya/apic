@@ -20,19 +20,228 @@ func ServerAuthToken(ctx context.Context) string {
 }
 {{- end }}
 
-{{- if .EnableWebhook }}
-type _apicWebhookSlot[T any] struct {
-	secret string
-	fn     func(context.Context, *T) error
-}
-{{- end }}
-
 func (_apicRuntime) unimpl(method string) error {
 	return &APIError{ErrorCode: http.StatusNotImplemented, Description: method + " not implemented"}
 }
 
 {{- if .EnableServer }}
-func (_apicRuntime) handle(s *Server, mux *http.ServeMux, pattern string, status int, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (any, error)) {
+type _apicBinder struct {
+	r   *http.Request
+{{- if .ServerRoutes.HasServerQuery }}
+	q   url.Values
+{{- end }}
+	err error
+}
+
+func (_apicRuntime) bind(r *http.Request) _apicBinder { return _apicBinder{r: r} }
+
+func (b *_apicBinder) badReq(msg string) {
+	if b.err == nil {
+		b.err = &APIError{ErrorCode: http.StatusBadRequest, Description: msg}
+	}
+}
+
+{{- if .ServerRoutes.HasServerQuery }}
+func (b *_apicBinder) query() url.Values {
+	if b.q == nil {
+		b.q = b.r.URL.Query()
+	}
+	return b.q
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerPathStr }}
+func (b *_apicBinder) pathStr(name string, dst *string) {
+	if b.err != nil {
+		return
+	}
+	v := b.r.PathValue(name)
+	if v == "" {
+		b.badReq("missing path parameter " + name)
+		return
+	}
+	*dst = v
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerPathStrEnum }}
+func _apicPathStr[T ~string](b *_apicBinder, name string, dst *T) {
+	if b.err != nil {
+		return
+	}
+	v := b.r.PathValue(name)
+	if v == "" {
+		b.badReq("missing path parameter " + name)
+		return
+	}
+	*dst = T(v)
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryReqStr }}
+func (b *_apicBinder) queryReqStr(name string, dst *string) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if !q.Has(name) {
+		b.badReq("missing required query parameter " + name)
+		return
+	}
+	*dst = q.Get(name)
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryReqStrEnum }}
+func _apicQueryReqStr[T ~string](b *_apicBinder, name string, dst *T) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if !q.Has(name) {
+		b.badReq("missing required query parameter " + name)
+		return
+	}
+	*dst = T(q.Get(name))
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryOptStr }}
+func (b *_apicBinder) queryOptStr(name string, dst **string) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if q.Has(name) {
+		v := q.Get(name)
+		*dst = &v
+	}
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryOptStrEnum }}
+func _apicQueryOptStr[T ~string](b *_apicBinder, name string, dst **T) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if q.Has(name) {
+		v := T(q.Get(name))
+		*dst = &v
+	}
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryReq }}
+func _apicQueryReq[T any](b *_apicBinder, name string, parse func(string) (T, error), dst *T) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if !q.Has(name) {
+		b.badReq("missing required query parameter " + name)
+		return
+	}
+	v, err := parse(q.Get(name))
+	if err != nil {
+		b.badReq("invalid query parameter " + name + ": " + err.Error())
+		return
+	}
+	*dst = v
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerQueryOpt }}
+func _apicQueryOpt[T any](b *_apicBinder, name string, parse func(string) (T, error), dst **T) {
+	if b.err != nil {
+		return
+	}
+	q := b.query()
+	if !q.Has(name) {
+		return
+	}
+	v, err := parse(q.Get(name))
+	if err != nil {
+		b.badReq("invalid query parameter " + name + ": " + err.Error())
+		return
+	}
+	*dst = &v
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasServerJSONBody }}
+func (b *_apicBinder) json(dst any) {
+	if b.err != nil {
+		return
+	}
+	if err := _apic.decodeServerRequest(b.r, dst); err != nil {
+		b.badReq(err.Error())
+	}
+}
+
+func _apicDecodeJSON[T any](b *_apicBinder, dst *T) { b.json(dst) }
+{{- end }}
+
+{{- if .ServerRoutes.HasStdRoute }}
+func _apicHandle[Req, Resp any](
+	s *_apicServer,
+	mux *http.ServeMux,
+	pattern string,
+	status int,
+	opID string,
+{{- if .HasServerAuth }}
+	requireAuth bool,
+	allowed []string,
+{{- end }}
+	fn func(context.Context, Req) (Resp, error),
+	decode func(*_apicBinder, *Req),
+	extract func(Resp{{ if .HasRespHeaders }}, http.Header{{ end }}) any,
+) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+{{ template "server_path_token" . }}
+		if fn == nil {
+			_apic.writeServerError(s, w, r, _apic.unimpl(opID))
+			return
+		}
+{{- if .HasServerAuth }}
+		if requireAuth {
+			authReq, err := _apic.authenticate(s, r, opID, allowed)
+			if err != nil {
+				_apic.writeServerError(s, w, r, err)
+				return
+			}
+			r = authReq
+		}
+{{- end }}
+		var req Req
+		if decode != nil {
+			b := _apic.bind(r)
+			decode(&b, &req)
+			if b.err != nil {
+				_apic.writeServerError(s, w, r, b.err)
+				return
+			}
+		}
+		resp, err := fn(r.Context(), req)
+		if err != nil {
+			_apic.writeServerError(s, w, r, err)
+			return
+		}
+		var res any = resp
+		if extract != nil {
+			res = extract(resp{{ if .HasRespHeaders }}, w.Header(){{ end }})
+		}
+		_apic.writeServerResult(w, status, res)
+	})
+}
+{{- end }}
+
+{{- if .ServerRoutes.HasEmptyStdRoute }}
+func _apicNilResp[T any](T{{ if .HasRespHeaders }}, http.Header{{ end }}) any { return nil }
+{{- end }}
+
+{{- if .ServerRoutes.HasUploadRoute }}
+func (_apicRuntime) handle(s *_apicServer, mux *http.ServeMux, pattern string, status int, fn func(*http.Request{{ if .HasRespHeaders }}, http.Header{{ end }}) (any, error)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 {{ template "server_path_token" . }}
 		res, err := fn(r{{ if .HasRespHeaders }}, w.Header(){{ end }})
@@ -43,6 +252,7 @@ func (_apicRuntime) handle(s *Server, mux *http.ServeMux, pattern string, status
 		_apic.writeServerResult(w, status, res)
 	})
 }
+{{- end }}
 
 func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
 	if r.Body == nil {
@@ -59,6 +269,15 @@ func (_apicRuntime) decodeServerRequest(r *http.Request, dst any) error {
 }
 
 {{- if .HasFormBody }}
+func (b *_apicBinder) form(dst interface{ _decodeForm(url.Values) error }) {
+	if b.err != nil {
+		return
+	}
+	if err := _apic.decodeFormRequest(b.r, dst); err != nil {
+		b.badReq(err.Error())
+	}
+}
+
 func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeForm(url.Values) error }) error {
 	if r.Body == nil {
 		return nil
@@ -79,6 +298,15 @@ func (_apicRuntime) decodeFormRequest(r *http.Request, dst interface{ _decodeFor
 {{- end }}
 
 {{- if .HasTextBody }}
+func (b *_apicBinder) text(dst interface{ _decodeText(string) }) {
+	if b.err != nil {
+		return
+	}
+	if err := _apic.decodeTextRequest(b.r, dst); err != nil {
+		b.badReq(err.Error())
+	}
+}
+
 func (_apicRuntime) decodeTextRequest(r *http.Request, dst interface{ _decodeText(string) }) error {
 	if r.Body == nil {
 		return nil

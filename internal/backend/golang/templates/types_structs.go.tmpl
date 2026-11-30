@@ -1,7 +1,6 @@
 {{ define "types_structs" -}}
 {{ range .Schemas -}}
 {{- if .Struct -}}
-{{- $stName := .Struct.Name -}}
 {{- if .Struct.Doc }}
 // {{ .Struct.Name }}: {{ .Struct.Doc }}
 {{- end }}
@@ -13,15 +12,6 @@ type {{ .Struct.Name }} struct {
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}
 }
-{{- range .Struct.Defaults }}
-
-func (s {{ $stName }}) {{ .MethodName }}() {{ .ReturnType }} {
-	if s.{{ .FieldName }} != nil {
-		return {{ if not .IsBytes }}*{{ end }}s.{{ .FieldName }}
-	}
-	return {{ .DefaultExpr }}
-}
-{{- end }}
 {{- if .Struct.HasFile }}
 {{- if and $.EnableClient $.HasUpload }}
 func (s {{ .Struct.Name }}) _hasUpload() bool {

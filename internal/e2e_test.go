@@ -304,8 +304,26 @@ import (
 func TestClientServerWebhookRoundTrip(t *testing.T) {
 	var gotUpdateID int64
 
-	srv := NewServer().
-		SendPhoto(func(ctx context.Context, req SendPhotoRequest) (SendPhotoResponse, error) {
+	// 0. Unwired endpoint returns 501 Not Implemented instead of 404
+	unwiredTS := httptest.NewServer(NewServer(Handlers{}))
+	defer unwiredTS.Close()
+	unwiredHC := unwiredTS.Client()
+	unwiredHC.Transport = ServerVarTransport{
+		Base: unwiredHC.Transport,
+		Vars: map[string]string{"token": "123:TOKEN"},
+	}
+	unwiredCli := NewClient(unwiredHC)
+	unwiredCli.BaseURL = unwiredTS.URL + "/bot{token}"
+
+	ctx := context.Background()
+	_, err := unwiredCli.Editmessagetext(ctx, EditmessagetextRequest{Text: "unwired"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 Not Implemented, got %v", err)
+	}
+
+	srv := NewServer(Handlers{
+		SendPhoto: func(ctx context.Context, req SendPhotoRequest) (SendPhotoResponse, error) {
 			if ServerAuthToken(ctx) != "123:TOKEN" {
 				return SendPhotoResponse{}, &APIError{ErrorCode: 401, Description: "bad token"}
 			}
@@ -320,8 +338,8 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 				return SendPhotoResponse{}, &APIError{ErrorCode: 400, Description: "missing direct upload bytes"}
 			}
 			return SendPhotoResponse{Message: Message{MessageID: 42, Text: req.Caption}}, nil
-		}).
-		SendMediaGroup(func(_ context.Context, req SendMediaGroupRequest) (SendMediaGroupResponse, error) {
+		},
+		SendMediaGroup: func(_ context.Context, req SendMediaGroupRequest) (SendMediaGroupResponse, error) {
 			item, ok := req.Media[0].Value.(InputMediaPhoto)
 			if !ok || item.Media.InputFile == nil {
 				return SendMediaGroupResponse{}, &APIError{ErrorCode: 400, Description: "missing attach:// InputFile"}
@@ -331,8 +349,8 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 				return SendMediaGroupResponse{}, &APIError{ErrorCode: 400, Description: "missing attach:// bytes"}
 			}
 			return SendMediaGroupResponse{Result: []Message{{MessageID: 101}}}, nil
-		}).
-		GetChatMember(func(_ context.Context, req GetChatMemberRequest) (GetChatMemberResponse, error) {
+		},
+		GetChatMember: func(_ context.Context, req GetChatMemberRequest) (GetChatMemberResponse, error) {
 			if req.UserID == 429 {
 				retry := int64(7)
 				return GetChatMemberResponse{}, &APIError{
@@ -346,15 +364,22 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 					Value: ChatMemberOwner{User: User{ID: req.UserID, IsBot: false, FirstName: "Gunawan"}},
 				},
 			}, nil
-		}).
-		GetChatMemberCount(func(context.Context, GetChatMemberCountRequest) (GetChatMemberCountResponse, error) {
+		},
+		GetChatMemberCount: func(context.Context, GetChatMemberCountRequest) (GetChatMemberCountResponse, error) {
 			return GetChatMemberCountResponse{Result: 1337}, nil
-		}).
-		Webhook("s3cr3t", func(_ context.Context, u *Update) error {
+		},
+		Editmessagetext: func(_ context.Context, req EditmessagetextRequest) (EditmessagetextResponse, error) {
+			if req.Text == "inline" {
+				return EditmessagetextResponse{MessageOrBool: MessageOrBool{Bool: new(true)}}, nil
+			}
+			return EditmessagetextResponse{MessageOrBool: MessageOrBool{Message: &Message{MessageID: 9, Text: &req.Text}}}, nil
+		},
+		WebhookSecret: "s3cr3t",
+		Webhook: func(_ context.Context, u *Update) error {
 			gotUpdateID = u.UpdateID
 			return nil
-		})
-	// Note: Editmessagetext is intentionally left unwired at first to verify 501 Not Implemented.
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -366,22 +391,6 @@ func TestClientServerWebhookRoundTrip(t *testing.T) {
 	}
 	cli := NewClient(hc)
 	cli.BaseURL = ts.URL + "/bot{token}"
-	ctx := context.Background()
-
-	// 0. Unwired endpoint returns 501 Not Implemented instead of 404
-	_, err := cli.Editmessagetext(ctx, EditmessagetextRequest{Text: "unwired"})
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.ErrorCode != http.StatusNotImplemented {
-		t.Fatalf("expected 501 Not Implemented, got %v", err)
-	}
-
-	// Wire Editmessagetext dynamically
-	srv.Editmessagetext(func(_ context.Context, req EditmessagetextRequest) (EditmessagetextResponse, error) {
-		if req.Text == "inline" {
-			return EditmessagetextResponse{MessageOrBool: MessageOrBool{Bool: new(true)}}, nil
-		}
-		return EditmessagetextResponse{MessageOrBool: MessageOrBool{Message: &Message{MessageID: 9, Text: &req.Text}}}, nil
-	})
 
 	// 1. Direct multipart InputFile upload
 	msg, err := cli.SendPhoto(ctx, SendPhotoRequest{
@@ -573,8 +582,10 @@ func TestModesCompileAndInteroperate(t *testing.T) {
 		t.Fatalf("contract API failed: res=%+v err=%v", res, err)
 	}
 
-	srv := serveronly.NewServer().GetMe(func(context.Context, serveronly.GetMeRequest) (serveronly.GetMeResponse, error) {
-		return serveronly.GetMeResponse{User: serveronly.User{ID: 99}}, nil
+	srv := serveronly.NewServer(serveronly.Handlers{
+		GetMe: func(context.Context, serveronly.GetMeRequest) (serveronly.GetMeResponse, error) {
+			return serveronly.GetMeResponse{User: serveronly.User{ID: 99}}, nil
+		},
 	})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

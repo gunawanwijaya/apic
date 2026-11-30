@@ -87,7 +87,6 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 
 	seenGoNames := make(map[string]int)
 	var fields []fieldView
-	var defaults []defaultGetterView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
 		inReq := reqSet[propName]
@@ -103,16 +102,12 @@ func (e *emitter) buildStructView(name string, s *openapi.Schema, trackCycles bo
 			Type:    fType,
 			JSONTag: tag,
 		})
-		if dg, ok := e.defaultGetterForField(fName, fType, prop); ok {
-			defaults = append(defaults, dg)
-		}
 	}
 	return structView{
-		Name:     name,
-		Doc:      cleanDoc(s.Description),
-		Embeds:   embeds,
-		Fields:   fields,
-		Defaults: defaults,
+		Name:   name,
+		Doc:    cleanDoc(s.Description),
+		Embeds: embeds,
+		Fields: fields,
 	}
 }
 
@@ -220,11 +215,6 @@ func (e *emitter) buildUnionView(name string, s *openapi.Schema, branches []*ope
 }
 
 func (e *emitter) buildBodyFields(reqName string, s *openapi.Schema, seenFields map[string]int) []fieldView {
-	fields, _ := e.buildBodyFieldsWithDefaults(reqName, s, seenFields)
-	return fields
-}
-
-func (e *emitter) buildBodyFieldsWithDefaults(reqName string, s *openapi.Schema, seenFields map[string]int) ([]fieldView, []defaultGetterView) {
 	mergedProps := make(map[string]*openapi.Schema)
 	var mergedOrder []string
 	reqSet := make(map[string]bool)
@@ -254,7 +244,6 @@ func (e *emitter) buildBodyFieldsWithDefaults(reqName string, s *openapi.Schema,
 	collect(s)
 
 	var fields []fieldView
-	var defaults []defaultGetterView
 	for _, propName := range mergedOrder {
 		prop := mergedProps[propName]
 		inReq := reqSet[propName]
@@ -270,11 +259,8 @@ func (e *emitter) buildBodyFieldsWithDefaults(reqName string, s *openapi.Schema,
 			Type:    fType,
 			JSONTag: tag,
 		})
-		if dg, ok := e.defaultGetterForField(fName, fType, prop); ok {
-			defaults = append(defaults, dg)
-		}
 	}
-	return fields, defaults
+	return fields
 }
 
 func (e *emitter) buildRequiredStructGraph() {

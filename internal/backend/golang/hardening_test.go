@@ -188,17 +188,17 @@ func TestHardenedEndToEnd(t *testing.T) {
 		t.Fatalf("expected explicit null keys for required nullable fields, got %s", rawRec)
 	}
 
-	srv := hardened.NewServer().
-		Auth(func(ctx context.Context, c hardened.AuthCredentials) (context.Context, error) {
+	srv := hardened.NewServer(hardened.Handlers{
+		Auth: func(ctx context.Context, c hardened.AuthCredentials) (context.Context, error) {
 			if c.BearerAuth != "ok_tok" {
 				return nil, &hardened.APIError{ErrorCode: http.StatusUnauthorized, Description: "bad token"}
 			}
 			return ctx, nil
-		}).
-		Ping(func(_ context.Context, _ hardened.PingRequest) (hardened.PingResponse, error) {
+		},
+		Ping: func(_ context.Context, _ hardened.PingRequest) (hardened.PingResponse, error) {
 			return hardened.PingResponse{Result: "pong"}, nil
-		}).
-		CreateRecord(func(_ context.Context, req hardened.CreateRecordRequest) (hardened.CreateRecordResponse, error) {
+		},
+		CreateRecord: func(_ context.Context, req hardened.CreateRecordRequest) (hardened.CreateRecordResponse, error) {
 			if req.Role != hardened.RoleAdmin {
 				t.Fatalf("expected RoleAdmin, got %q", req.Role)
 			}
@@ -209,8 +209,8 @@ func TestHardenedEndToEnd(t *testing.T) {
 					Extra:    req.Extra,
 				},
 			}, nil
-		}).
-		UploadMapBundle(func(_ context.Context, req hardened.UploadMapBundleRequest) (hardened.UploadMapBundleResponse, error) {
+		},
+		UploadMapBundle: func(_ context.Context, req hardened.UploadMapBundleRequest) (hardened.UploadMapBundleResponse, error) {
 			var n int64
 			for _, f := range req.Files {
 				b, err := io.Copy(io.Discard, f)
@@ -224,7 +224,8 @@ func TestHardenedEndToEnd(t *testing.T) {
 				return hardened.UploadMapBundleResponse{}, err
 			}
 			return hardened.UploadMapBundleResponse{Result: n + b}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

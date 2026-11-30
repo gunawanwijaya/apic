@@ -1,90 +1,34 @@
 {{ define "server_struct" -}}
-// Server is a concurrency-safe, chainable stdlib http.Handler.
-// Unwired endpoints return HTTP 501 Not Implemented instead of 404.
-type Server struct {
-	_handler http.Handler
-	_onError atomic.Pointer[func(r *http.Request, err error)]
+type _apicServer struct {
+	onError func(r *http.Request, err error)
 {{- if and .EnableServer .HasServerAuth }}
-	_auth    atomic.Pointer[func(ctx context.Context, creds AuthCredentials) (context.Context, error)]
+	auth    func(ctx context.Context, creds AuthCredentials) (context.Context, error)
+{{- end }}
+}
+
+// Handlers defines the server route handlers, hooks, and webhooks for NewServer.
+// Unset (nil) handlers return HTTP 501 Not Implemented.
+type Handlers struct {
+	OnError func(r *http.Request, err error)
+{{- if and .EnableServer .HasServerAuth }}
+	Auth    func(ctx context.Context, creds AuthCredentials) (context.Context, error)
 {{- end }}
 {{- if .EnableServer }}
 {{- range .Methods }}
 {{- if .StreamMode }}
-	h{{ .GoName }} atomic.Pointer[func(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error]]
+	{{ .GoName }} func(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error]
 {{- else }}
-	h{{ .GoName }} atomic.Pointer[func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)]
+	{{ .GoName }} func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)
 {{- end }}
 {{- end }}
 {{- end }}
 {{- if .EnableWebhook }}
 {{- range .Webhooks }}
-	wh{{ .GoName }} atomic.Pointer[_apicWebhookSlot[{{ .PayloadType }}]]
-{{- end }}
-{{- end }}
-}
-
-var _ http.Handler = (*Server)(nil)
-
-// OnError registers an optional callback invoked when a handler returns a non-APIError (HTTP 500).
-func (s *Server) OnError(fn func(r *http.Request, err error)) *Server {
-	if fn == nil {
-		s._onError.Store(nil)
-	} else {
-		s._onError.Store(&fn)
-	}
-	return s
-}
-
-{{- if and .EnableServer .HasServerAuth }}
-// Auth registers a concurrency-safe authentication hook invoked before protected route handlers.
-func (s *Server) Auth(fn func(ctx context.Context, creds AuthCredentials) (context.Context, error)) *Server {
-	if fn == nil {
-		s._auth.Store(nil)
-	} else {
-		s._auth.Store(&fn)
-	}
-	return s
-}
-{{- end }}
-
-{{- if .EnableServer }}
-{{ range .Methods -}}
-// {{ .GoName }} registers the handler for {{ .HTTPMethod }} {{ .Path }}.
-{{- if .StreamMode }}
-func (s *Server) {{ .GoName }}(h func(ctx context.Context, req {{ .RequestType }}) iter.Seq2[{{ .ResponseType }}, error]) *Server {
-{{- else }}
-func (s *Server) {{ .GoName }}(h func(ctx context.Context, req {{ .RequestType }}) ({{ .ResponseType }}, error)) *Server {
-{{- end }}
-	if h == nil {
-		s.h{{ .GoName }}.Store(nil)
-	} else {
-		s.h{{ .GoName }}.Store(&h)
-	}
-	return s
-}
-{{ end -}}
-{{- end }}
-
-{{- if .EnableWebhook }}
-{{ range .Webhooks -}}
-// {{ .GoName }} registers the webhook handler for POST {{ .Path }}.
-func (s *Server) {{ .GoName }}({{ if .SecretHeader }}secretToken string, {{ end }}h func(ctx context.Context, payload *{{ .PayloadType }}) error) *Server {
-	if h == nil {
-		s.wh{{ .GoName }}.Store(nil)
-	} else {
-		s.wh{{ .GoName }}.Store(&_apicWebhookSlot[{{ .PayloadType }}]{
 {{- if .SecretHeader }}
-			secret: secretToken,
+	{{ .GoName }}Secret string
 {{- end }}
-			fn: h,
-		})
-	}
-	return s
-}
-{{ end -}}
+	{{ .GoName }} func(ctx context.Context, payload *{{ .PayloadType }}) error
 {{- end }}
-
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s._handler.ServeHTTP(w, r)
+{{- end }}
 }
 {{- end }}

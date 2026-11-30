@@ -1,13 +1,5 @@
 {{ define "types_union_marshal" -}}
 {{- if .HasRefUnion }}
-func (_apicRuntime) isNilVariant(v any) bool {
-	if v == nil {
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
-}
-
 func (_apicRuntime) marshalRawOrNull(raw json.RawMessage) ([]byte, error) {
 	if len(raw) > 0 {
 		return raw, nil
@@ -28,10 +20,23 @@ func (_apicRuntime) skipJSONString(b []byte, i int) int {
 	return len(b)
 }
 
-func (_apicRuntime) marshalVariant(v any, discProp, discConst string) ([]byte, error) {
+func (_apicRuntime) marshalVariant(v any, rawFallback json.RawMessage, discProp string, discTag func() string) ([]byte, error) {
+	if v == nil {
+		return _apic.marshalRawOrNull(rawFallback)
+	}
 	raw, err := json.Marshal(v)
-	if err != nil || discProp == "" || discConst == "" || len(raw) < 2 || raw[0] != '{' {
-		return raw, err
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return _apic.marshalRawOrNull(rawFallback)
+	}
+	if discProp == "" || discTag == nil || len(raw) < 2 || raw[0] != '{' {
+		return raw, nil
+	}
+	discConst := discTag()
+	if discConst == "" {
+		return raw, nil
 	}
 	propTok, _ := json.Marshal(discProp)
 	valTok, _ := json.Marshal(discConst)

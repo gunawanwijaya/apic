@@ -12,16 +12,19 @@ import (
 func TestRESTCRUDAuthStreamingEnumsAndWebhook(t *testing.T) {
 	// 1. Unwired GET /tasks returns 501 Not Implemented instead of 404
 	rec501 := httptest.NewRecorder()
-	NewServer().ServeHTTP(rec501, httptest.NewRequest(http.MethodGet, "/tasks", nil))
+	NewServer(Handlers{}).ServeHTTP(rec501, httptest.NewRequest(http.MethodGet, "/tasks", nil))
 	if rec501.Code != http.StatusNotImplemented {
 		t.Fatalf("expected 501 for unwired GET /tasks, got %d", rec501.Code)
 	}
 
 	var gotWebhookID string
-	srv := newTasksServer().Webhook("s3cr3t", func(_ context.Context, evt *Task) error {
+	h := newTasksHandlers()
+	h.WebhookSecret = "s3cr3t"
+	h.Webhook = func(_ context.Context, evt *Task) error {
 		gotWebhookID = evt.ID
 		return nil
-	})
+	}
+	srv := NewServer(h)
 
 	// 2. Verify POST /tasks enforces Bearer auth (401 without token, 201 with token)
 	rec401 := httptest.NewRecorder()

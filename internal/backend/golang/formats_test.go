@@ -10,7 +10,7 @@ import (
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
-func TestFormatsByteDateUUIDTextPlainAndDefaultsE2E(t *testing.T) {
+func TestFormatsByteDateUUIDAndTextPlainE2E(t *testing.T) {
 	t.Parallel()
 	rawSpec := `{
 		"openapi": "3.2.1",
@@ -148,45 +148,44 @@ import (
 func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
 	t.Parallel()
 	var seenNoteCT string
+	var gotDate, gotSig string
 
 	born := Date{Time: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
 	auditDate := Date{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 
-	srv := NewServer().
-		CreateRecord(func(ctx context.Context, req CreateRecordRequest) (CreateRecordResponse, error) {
-			// Verify *OrDefault() helpers when caller omits optional params/fields
-			if req.LimitOrDefault() != 25 {
-				t.Errorf("LimitOrDefault = %d, want 25", req.LimitOrDefault())
+	srv := NewServer(Handlers{
+		CreateRecord: func(ctx context.Context, req CreateRecordRequest) (CreateRecordResponse, error) {
+			if req.OnDate != nil || len(req.Sig) > 0 {
+				if req.OnDate != nil {
+					gotDate = req.OnDate.String()
+				}
+				gotSig = string(req.Sig)
+				return CreateRecordResponse{
+					Record:     Record{ID: req.ID, BornOn: req.BornOn, Payload: req.Payload, Priority: PriorityHigh},
+					XAuditDate: auditDate,
+				}, nil
 			}
-			if req.OnDateOrDefault().String() != "2026-01-15" {
-				t.Errorf("OnDateOrDefault = %q, want 2026-01-15", req.OnDateOrDefault().String())
-			}
-			if string(req.SigOrDefault()) != "default" {
-				t.Errorf("SigOrDefault = %q, want default", string(req.SigOrDefault()))
-			}
-			if req.PriorityOrDefault() != PriorityNormal {
-				t.Errorf("PriorityOrDefault = %q, want normal", req.PriorityOrDefault())
-			}
-			if req.RetriesOrDefault() != 3 || !req.ActiveOrDefault() {
-				t.Errorf("Retries/Active defaults wrong: %d %v", req.RetriesOrDefault(), req.ActiveOrDefault())
+			if req.Limit != nil || req.Priority != nil || req.Retries != nil || req.Active != nil {
+				t.Errorf("expected omitted optional params/fields to be nil: %+v", req)
 			}
 			return CreateRecordResponse{
 				Record: Record{
 					ID:       req.ID,
 					BornOn:   req.BornOn,
 					Payload:  append([]byte("echo:"), req.Payload...),
-					Priority: req.PriorityOrDefault(),
+					Priority: PriorityNormal,
 				},
 				XAuditDate: auditDate,
 				XChecksum:  []byte{0xde, 0xad, 0xbe, 0xef},
 			}, nil
-		}).
-		EchoNote(func(ctx context.Context, req EchoNoteRequest) (EchoNoteResponse, error) {
+		},
+		EchoNote: func(ctx context.Context, req EchoNoteRequest) (EchoNoteResponse, error) {
 			return EchoNoteResponse{
 				Result:    "ACK: " + req.Body,
 				XEchoDate: &auditDate,
 			}, nil
-		})
+		},
+	})
 
 	spy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/notes" {
@@ -216,8 +215,8 @@ func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
 	if string(rec.Payload) != "echo:hello-bytes" {
 		t.Fatalf("unexpected base64 payload: %q", string(rec.Payload))
 	}
-	if rec.RetriesOrDefault() != 3 {
-		t.Fatalf("Record.RetriesOrDefault = %d, want 3", rec.RetriesOrDefault())
+	if rec.Retries != nil {
+		t.Fatalf("expected omitted Retries to be nil, got %d", *rec.Retries)
 	}
 	if rec.XAuditDate.String() != "2026-12-01" {
 		t.Fatalf("unexpected XAuditDate: %q", rec.XAuditDate.String())
@@ -226,17 +225,8 @@ func TestFormatsAndTextPlainRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected XChecksum: %x", rec.XChecksum)
 	}
 
-	// Explicit query Date & []byte override defaults
+	// Explicit query Date & []byte
 	customDate := Date{Time: time.Date(2026, 7, 4, 0, 0, 0, 0, time.UTC)}
-	var gotDate, gotSig string
-	srv.CreateRecord(func(ctx context.Context, req CreateRecordRequest) (CreateRecordResponse, error) {
-		gotDate = req.OnDateOrDefault().String()
-		gotSig = string(req.SigOrDefault())
-		return CreateRecordResponse{
-			Record:     Record{ID: req.ID, BornOn: req.BornOn, Payload: req.Payload, Priority: PriorityHigh},
-			XAuditDate: auditDate,
-		}, nil
-	})
 	_, err = cli.CreateRecord(ctx, CreateRecordRequest{
 		ID:      "550e8400-e29b-41d4-a716-446655440000",
 		OnDate:  &customDate,

@@ -1,13 +1,6 @@
 package golang
 
 import (
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
-	"strconv"
-	"strings"
-	"time"
-
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
@@ -129,13 +122,6 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 		goType = "*" + elemType
 	}
 
-	var defExpr string
-	if !req && !isSlice && p.Schema != nil {
-		if expr, ok := e.defaultLiteralExpr(elemType, p.Schema); ok {
-			defExpr = expr
-		}
-	}
-
 	goName := uniqueFieldName(toExportedIdent(p.Name), seenFields)
 	pv := paramView{
 		WireName:     p.Name,
@@ -149,7 +135,6 @@ func (e *emitter) buildParamView(p openapi.Parameter, seenFields map[string]int)
 		IsDate:       isDate,
 		ExplodeFalse: explodeFalse,
 		Delimiter:    delimiter,
-		DefaultExpr:  defExpr,
 	}
 	fv := fieldView{
 		Name:    goName,
@@ -194,162 +179,4 @@ func (e *emitter) buildResponseHeaderView(name string, h *openapi.Header, seenFi
 		e.usesTime = true
 	}
 	return pv, true
-}
-
-func (e *emitter) defaultGetterForField(fieldName, fieldType string, s *openapi.Schema) (defaultGetterView, bool) {
-	if s == nil {
-		return defaultGetterView{}, false
-	}
-	if fieldType == "[]byte" {
-		expr, ok := e.defaultLiteralExpr("[]byte", s)
-		if !ok {
-			return defaultGetterView{}, false
-		}
-		return defaultGetterView{
-			MethodName:  fieldName + "OrDefault",
-			FieldName:   fieldName,
-			ReturnType:  "[]byte",
-			DefaultExpr: expr,
-			IsBytes:     true,
-		}, true
-	}
-	inner, isPtr := strings.CutPrefix(fieldType, "*")
-	if !isPtr {
-		return defaultGetterView{}, false
-	}
-	expr, ok := e.defaultLiteralExpr(inner, s)
-	if !ok {
-		return defaultGetterView{}, false
-	}
-	return defaultGetterView{
-		MethodName:  fieldName + "OrDefault",
-		FieldName:   fieldName,
-		ReturnType:  inner,
-		DefaultExpr: expr,
-	}, true
-}
-
-func (e *emitter) defaultLiteralExpr(goType string, s *openapi.Schema) (string, bool) {
-	if s == nil {
-		return "", false
-	}
-	raw := s.Default
-	if raw == nil && s.Ref != "" && e.doc != nil && e.doc.Components != nil {
-		if target := e.doc.Components.Schemas[refName(s.Ref)]; target != nil {
-			raw = target.Default
-		}
-	}
-	if raw == nil {
-		return "", false
-	}
-
-	switch {
-	case goType == "string":
-		str, ok := raw.(string)
-		if !ok {
-			return "", false
-		}
-		return fmt.Sprintf("%q", str), true
-	case goType == "int64":
-		iv, ok := toInt64Default(raw)
-		if !ok {
-			return "", false
-		}
-		return fmt.Sprintf("int64(%d)", iv), true
-	case goType == "float64":
-		fv, ok := toFloat64Default(raw)
-		if !ok {
-			return "", false
-		}
-		return fmt.Sprintf("float64(%s)", strconv.FormatFloat(fv, 'g', -1, 64)), true
-	case goType == "bool":
-		bv, ok := raw.(bool)
-		if !ok {
-			return "", false
-		}
-		return strconv.FormatBool(bv), true
-	case goType == "[]byte":
-		str, ok := raw.(string)
-		if !ok {
-			return "", false
-		}
-		decoded, err := base64.StdEncoding.DecodeString(str)
-		if err != nil {
-			return "", false
-		}
-		return fmt.Sprintf("[]byte(%q)", string(decoded)), true
-	case e.isDateType(goType):
-		str, ok := raw.(string)
-		if !ok {
-			return "", false
-		}
-		t, err := time.Parse(time.DateOnly, str)
-		if err != nil {
-			return "", false
-		}
-		e.usesTime = true
-		return fmt.Sprintf("%s{Time: time.Date(%d, %d, %d, 0, 0, 0, 0, time.UTC)}", goType, t.Year(), int(t.Month()), t.Day()), true
-	case goType == "time.Time":
-		str, ok := raw.(string)
-		if !ok {
-			return "", false
-		}
-		t, err := time.Parse(time.RFC3339Nano, str)
-		if err != nil {
-			return "", false
-		}
-		t = t.UTC()
-		e.usesTime = true
-		return fmt.Sprintf("time.Date(%d, %d, %d, %d, %d, %d, %d, time.UTC)", t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond()), true
-	}
-
-	if scalar, ok := e.enumScalarType(goType); ok {
-		if scalar == "int64" {
-			iv, ok := toInt64Default(raw)
-			if !ok {
-				return "", false
-			}
-			return fmt.Sprintf("%s(%d)", goType, iv), true
-		}
-		str, ok := raw.(string)
-		if !ok {
-			return "", false
-		}
-		return fmt.Sprintf("%s(%q)", goType, str), true
-	}
-	return "", false
-}
-
-func toInt64Default(v any) (int64, bool) {
-	switch n := v.(type) {
-	case int64:
-		return n, true
-	case int:
-		return int64(n), true
-	case float64:
-		if float64(int64(n)) == n {
-			return int64(n), true
-		}
-	case json.Number:
-		if iv, err := n.Int64(); err == nil {
-			return iv, true
-		}
-	}
-	return 0, false
-}
-
-func toFloat64Default(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case int64:
-		return float64(n), true
-	case int:
-		return float64(n), true
-	case json.Number:
-		if fv, err := n.Float64(); err == nil {
-			return fv, true
-		}
-	}
-	return 0, false
 }

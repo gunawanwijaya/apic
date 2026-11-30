@@ -11,21 +11,21 @@ import (
 	"time"
 )
 
-func newTasksServer() *Server {
+func newTasksHandlers() Handlers {
 	var mu sync.Mutex
 	store := map[string]Task{}
 
-	return NewServer().
-		Auth(func(ctx context.Context, creds AuthCredentials) (context.Context, error) {
+	return Handlers{
+		Auth: func(ctx context.Context, creds AuthCredentials) (context.Context, error) {
 			if creds.BearerAuth != "demo-token" {
 				return nil, &APIError{ErrorCode: http.StatusUnauthorized, Description: "invalid bearer token"}
 			}
 			return ctx, nil
-		}).
-		Health(func(_ context.Context, _ HealthRequest) (HealthResponse, error) {
+		},
+		Health: func(_ context.Context, _ HealthRequest) (HealthResponse, error) {
 			return HealthResponse{Result: "ok"}, nil
-		}).
-		CreateTask(func(_ context.Context, req CreateTaskRequest) (CreateTaskResponse, error) {
+		},
+		CreateTask: func(_ context.Context, req CreateTaskRequest) (CreateTaskResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			id := fmt.Sprintf("t_%d", len(store)+1)
@@ -46,8 +46,8 @@ func newTasksServer() *Server {
 			}
 			store[id] = t
 			return CreateTaskResponse{Task: t}, nil
-		}).
-		ListTasks(func(_ context.Context, req ListTasksRequest) (ListTasksResponse, error) {
+		},
+		ListTasks: func(_ context.Context, req ListTasksRequest) (ListTasksResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			out := make([]Task, 0, len(store))
@@ -64,8 +64,8 @@ func newTasksServer() *Server {
 				}
 			}
 			return ListTasksResponse{Result: out}, nil
-		}).
-		StreamTaskEvents(func(_ context.Context, _ StreamTaskEventsRequest) iter.Seq2[StreamTaskEventsResponse, error] {
+		},
+		StreamTaskEvents: func(_ context.Context, _ StreamTaskEventsRequest) iter.Seq2[StreamTaskEventsResponse, error] {
 			return func(yield func(StreamTaskEventsResponse, error) bool) {
 				mu.Lock()
 				keys := make([]string, 0, len(store))
@@ -85,8 +85,8 @@ func newTasksServer() *Server {
 					}
 				}
 			}
-		}).
-		GetTask(func(_ context.Context, req GetTaskRequest) (GetTaskResponse, error) {
+		},
+		GetTask: func(_ context.Context, req GetTaskRequest) (GetTaskResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			t, ok := store[req.ID]
@@ -94,8 +94,8 @@ func newTasksServer() *Server {
 				return GetTaskResponse{}, &APIError{ErrorCode: http.StatusNotFound, Description: "task not found"}
 			}
 			return GetTaskResponse{Task: t}, nil
-		}).
-		UpdateTask(func(_ context.Context, req UpdateTaskRequest) (UpdateTaskResponse, error) {
+		},
+		UpdateTask: func(_ context.Context, req UpdateTaskRequest) (UpdateTaskResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			t, ok := store[req.ID]
@@ -116,17 +116,23 @@ func newTasksServer() *Server {
 			}
 			store[req.ID] = t
 			return UpdateTaskResponse{Task: t}, nil
-		}).
-		DeleteTask(func(_ context.Context, req DeleteTaskRequest) (DeleteTaskResponse, error) {
+		},
+		DeleteTask: func(_ context.Context, req DeleteTaskRequest) (DeleteTaskResponse, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			delete(store, req.ID)
 			return DeleteTaskResponse{}, nil
-		}).
-		Webhook("whsec_demo", func(_ context.Context, task *Task) error {
+		},
+		WebhookSecret: "whsec_demo",
+		Webhook: func(_ context.Context, task *Task) error {
 			fmt.Printf("webhook received: %s (%v)\n", task.Title, task.Done)
 			return nil
-		})
+		},
+	}
+}
+
+func newTasksServer() http.Handler {
+	return NewServer(newTasksHandlers())
 }
 
 func main() {

@@ -1,8 +1,17 @@
 {{ define "server_webhook" -}}
 {{- if .EnableWebhook }}
-func (_apicRuntime) handleWebhook(s *Server, mux *http.ServeMux, pattern string, fn func(*http.Request) error) {
+func _apicHandleWebhook[T any](s *_apicServer, mux *http.ServeMux, pattern, opID, headerName, secret string, fn func(context.Context, *T) error) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		if err := fn(r); err != nil {
+		if fn == nil {
+			_apic.writeServerError(s, w, r, _apic.unimpl(opID))
+			return
+		}
+		var evt T
+		if err := _apic.decodeWebhookRequest(r, headerName, secret, &evt); err != nil {
+			_apic.writeServerError(s, w, r, err)
+			return
+		}
+		if err := fn(r.Context(), &evt); err != nil {
 			_apic.writeServerError(s, w, r, err)
 			return
 		}

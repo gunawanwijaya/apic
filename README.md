@@ -124,15 +124,16 @@ func run(ctx context.Context) error {
 }
 ```
 
-Need an in-process test double or production HTTP router? `NewServer` wires every route onto `net/http.ServeMux` with atomic handler swaps and automatic `501 Not Implemented` fallbacks for unwired endpoints:
+Need an in-process test double or production HTTP router? `NewServer` wires every route from a `Handlers` struct onto `net/http.ServeMux` with zero `sync/atomic` overhead and automatic `501 Not Implemented` fallbacks for unwired endpoints:
 
 ```go
-srv := petstore.NewServer().
-	GetPetById(func(ctx context.Context, req petstore.GetPetByIdRequest) (petstore.GetPetByIdResponse, error) {
+srv := petstore.NewServer(petstore.Handlers{
+	GetPetById: func(ctx context.Context, req petstore.GetPetByIdRequest) (petstore.GetPetByIdResponse, error) {
 		return petstore.GetPetByIdResponse{
 			Pet: petstore.Pet{ID: &req.PetId, Name: "achilles", PhotoUrls: []string{}},
 		}, nil
-	})
+	},
+})
 
 http.ListenAndServe(":8080", srv)
 ```

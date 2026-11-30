@@ -4,19 +4,24 @@
 # `apic convert -to openapi@3.2 | apic generate`, and verifies every generated SDK with `go vet` + `go build`.
 #
 # Usage:
-#   ./examples/corpus.sh              # run all corpora
+#   ./examples/corpus.sh              # run all corpora (cleans WORK_DIR on exit)
+#   KEEP=1 ./examples/corpus.sh       # persist generated SDKs under ./tmp/apic-corpus
 #   ./examples/corpus.sh petstore     # run one (petstore|stripe|github|openai|telegram)
 #   REFRESH=1 ./examples/corpus.sh    # bypass .apic-cache/corpus/ and re-fetch
 
 set -eu
 
 CACHE_DIR="${CACHE_DIR:-.apic-cache/corpus}"
-WORK_DIR="./tmp/apic-corpus"
+WORK_DIR="${WORK_DIR:-./tmp/apic-corpus}"
 REFRESH="${REFRESH:-0}"
+KEEP="${KEEP:-0}"
 TARGET="${1:-all}"
 
+rm -rf "$WORK_DIR"
 mkdir -p "$CACHE_DIR" "$WORK_DIR"
-trap 'rm -rf "$WORK_DIR"' EXIT
+if [ "$KEEP" != "1" ]; then
+  trap 'rm -rf "$WORK_DIR"' EXIT
+fi
 
 # Build binaries once so every corpus run executes at native speed.
 go build -o "$WORK_DIR/apic" ./cmd/apic

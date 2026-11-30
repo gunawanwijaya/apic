@@ -138,28 +138,30 @@ import (
 
 func TestStreamedDirectAndNestedMultipart(t *testing.T) {
 	t.Parallel()
-	srv := uploads.NewServer().UploadBundle(func(_ context.Context, req uploads.UploadBundleRequest) (uploads.UploadBundleResponse, error) {
-		var total int64
-		if req.Primary.InputFile != nil && req.Primary.InputFile.Reader != nil {
-			n, err := io.Copy(io.Discard, req.Primary.InputFile)
-			if err != nil {
-				return uploads.UploadBundleResponse{}, err
-			}
-			total += n
-		}
-		for _, item := range req.Items {
-			if item.Blob.Reader != nil {
-				n, err := io.Copy(io.Discard, item.Blob)
+	srv := uploads.NewServer(uploads.Handlers{
+		UploadBundle: func(_ context.Context, req uploads.UploadBundleRequest) (uploads.UploadBundleResponse, error) {
+			var total int64
+			if req.Primary.InputFile != nil && req.Primary.InputFile.Reader != nil {
+				n, err := io.Copy(io.Discard, req.Primary.InputFile)
 				if err != nil {
 					return uploads.UploadBundleResponse{}, err
 				}
 				total += n
 			}
-		}
-		if req.Count != nil {
-			total += *req.Count
-		}
-		return uploads.UploadBundleResponse{UploadReceipt: uploads.UploadReceipt{TotalBytes: total}}, nil
+			for _, item := range req.Items {
+				if item.Blob.Reader != nil {
+					n, err := io.Copy(io.Discard, item.Blob)
+					if err != nil {
+						return uploads.UploadBundleResponse{}, err
+					}
+					total += n
+				}
+			}
+			if req.Count != nil {
+				total += *req.Count
+			}
+			return uploads.UploadBundleResponse{UploadReceipt: uploads.UploadReceipt{TotalBytes: total}}, nil
+		},
 	})
 
 	ts := httptest.NewServer(srv)

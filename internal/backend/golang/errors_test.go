@@ -179,11 +179,11 @@ func TestTypedErrorRoundTrip(t *testing.T) {
 	t.Parallel()
 	var onErrorCalls atomic.Int32
 
-	srv := NewServer().
-		OnError(func(r *http.Request, err error) {
+	srv := NewServer(Handlers{
+		OnError: func(r *http.Request, err error) {
 			onErrorCalls.Add(1)
-		}).
-		CreateOrder(func(ctx context.Context, req CreateOrderRequest) (CreateOrderResponse, error) {
+		},
+		CreateOrder: func(ctx context.Context, req CreateOrderRequest) (CreateOrderResponse, error) {
 			switch req.Mode {
 			case "ok":
 				return CreateOrderResponse{Order: Order{ID: "ord_1"}}, nil
@@ -224,8 +224,8 @@ func TestTypedErrorRoundTrip(t *testing.T) {
 			default:
 				return CreateOrderResponse{}, errors.New("unexpected db crash")
 			}
-		}).
-		StreamEvents(func(ctx context.Context, req StreamEventsRequest) iter.Seq2[StreamEventsResponse, error] {
+		},
+		StreamEvents: func(ctx context.Context, req StreamEventsRequest) iter.Seq2[StreamEventsResponse, error] {
 			return func(yield func(StreamEventsResponse, error) bool) {
 				if req.Topic == "bad" {
 					yield(StreamEventsResponse{}, NewStatusError(http.StatusBadRequest, NotFoundError{
@@ -236,7 +236,8 @@ func TestTypedErrorRoundTrip(t *testing.T) {
 				}
 				yield(StreamEventsResponse{Order: Order{ID: "ord_stream"}}, nil)
 			}
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

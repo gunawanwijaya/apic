@@ -68,6 +68,8 @@ type templateData struct {
 	EnableClient       bool
 	EnableServer       bool
 	EnableWebhook      bool
+	ServerRoutes       serverRouteFlags
+	ErrorDecoders      []errorDecoderView
 	Schemas            []schemaView
 	InlineUnions       []inlineUnionView
 	Methods            []methodView
@@ -102,6 +104,8 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 	}
 	webhooks := e.buildWebhooks(methods)
 	hasUpload := e.annotateMultipart(schemas, methods)
+	errorDecoders := dedupErrorDecoders(methods)
+	srvRoutes := inspectServerRoutes(methods)
 	hasStream := e.hasSSE || e.hasNDJSON || e.hasJSONSeq
 
 	inlineUnions := make([]inlineUnionView, 0, len(e.inlineOrder))
@@ -175,7 +179,7 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		Imports: computeImports(
 			enableClient, enableServer, enableWebhook, len(methods) > 0,
 			hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, env != nil,
-			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, e.usesTime, e.usesDate,
+			hasStream, e.hasBinaryResp, e.hasFormBody, e.hasFormJSON, srvRoutes.HasServerQuery, e.usesTime, e.usesDate,
 			e.hasTypedErrors, e.usesBuiltinProblem,
 			needsServerStrings, hasWebhookSecret, e.usesRawJSON, e.needsNetURL,
 			needsClientStrconv, needsServerStrconv, needsClientBase64, needsServerBase64,
@@ -219,6 +223,8 @@ func Generate(doc *openapi.Document, opts Options) ([]byte, error) {
 		EnableClient:       enableClient,
 		EnableServer:       enableServer,
 		EnableWebhook:      enableWebhook,
+		ServerRoutes:       srvRoutes,
+		ErrorDecoders:      errorDecoders,
 		Schemas:            schemas,
 		InlineUnions:       inlineUnions,
 		Methods:            methods,
@@ -295,7 +301,7 @@ func inspectUnions(schemas []schemaView, inlines []inlineUnionView) (hasRef, has
 func computeImports(
 	enableClient, enableServer, enableWebhook, hasMethods bool,
 	hasFileType, hasUpload, hasRefUnion, hasPrimUnion, hasDisc, hasOverlap, hasEnvelope bool,
-	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, usesTime, usesDate bool,
+	hasStream, hasBinaryResp, hasFormBody, hasFormJSON, hasServerQuery, usesTime, usesDate bool,
 	hasTypedErrors, usesBuiltinProblem bool,
 	needsServerStrings, hasWebhookSecret, usesRawJSON, needsNetURL bool,
 	needsClientStrconv, needsServerStrconv, needsClientBase64, needsServerBase64 bool,
@@ -338,7 +344,6 @@ func computeImports(
 	if hasRefUnion || hasDisc || hasOverlap {
 		imps["bytes"] = true
 		imps["encoding/json"] = true
-		imps["reflect"] = true
 	}
 	if hasStream {
 		imps["iter"] = true
@@ -367,13 +372,13 @@ func computeImports(
 		}
 	}
 	if enableServer {
-		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
+		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http"} {
 			imps[pkg] = true
 		}
 		if needsServerStrings {
 			imps["strings"] = true
 		}
-		if hasFormBody {
+		if hasFormBody || hasServerQuery {
 			imps["net/url"] = true
 		}
 		if needsServerStrconv {
@@ -387,7 +392,7 @@ func computeImports(
 		}
 	}
 	if enableWebhook {
-		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http", "sync/atomic"} {
+		for _, pkg := range []string{"bytes", "encoding/json", "errors", "io", "net/http"} {
 			imps[pkg] = true
 		}
 		if hasWebhookSecret {

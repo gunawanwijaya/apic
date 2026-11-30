@@ -13,9 +13,8 @@ type AuthCredentials struct {
 {{- end }}
 }
 
-func (_apicRuntime) authenticate(s *Server, r *http.Request, opID string, allowed []string) (*http.Request, error) {
-	fn := s._auth.Load()
-	if fn == nil || *fn == nil {
+func (_apicRuntime) authenticate(s *_apicServer, r *http.Request, opID string, allowed []string) (*http.Request, error) {
+	if s.auth == nil {
 		return r, nil
 	}
 	creds := AuthCredentials{OperationID: opID}
@@ -67,7 +66,7 @@ func (_apicRuntime) authenticate(s *Server, r *http.Request, opID string, allowe
 	if !ok {
 		return nil, &APIError{ErrorCode: http.StatusUnauthorized, Description: "unauthorized"}
 	}
-	ctx, err := (*fn)(r.Context(), creds)
+	ctx, err := s.auth(r.Context(), creds)
 	if err != nil {
 		return nil, err
 	}

@@ -148,11 +148,11 @@ func TestOmitzeroSlicesHostVarsAndErrorHandling(t *testing.T) {
 
 	// 2. Host variable substitution + wrapped APIError + OnError 500 hook + race-free Server
 	var logged500 error
-	srv := billing.NewServer().
-		OnError(func(_ *http.Request, err error) {
+	srv := billing.NewServer(billing.Handlers{
+		OnError: func(_ *http.Request, err error) {
 			logged500 = err
-		}).
-		CreateInvoice(func(_ context.Context, req billing.CreateInvoiceRequest) (billing.CreateInvoiceResponse, error) {
+		},
+		CreateInvoice: func(_ context.Context, req billing.CreateInvoiceRequest) (billing.CreateInvoiceResponse, error) {
 			if req.Amount == 422 {
 				return billing.CreateInvoiceResponse{}, fmt.Errorf("validation: %w", &billing.APIError{
 					ErrorCode:   http.StatusUnprocessableEntity,
@@ -163,7 +163,12 @@ func TestOmitzeroSlicesHostVarsAndErrorHandling(t *testing.T) {
 				return billing.CreateInvoiceResponse{}, errors.New("db connection lost")
 			}
 			return billing.CreateInvoiceResponse{Invoice: billing.Invoice{ID: "inv_1"}}, nil
-		})
+		},
+		WebhookSecret: "s3cr3t",
+		Webhook: func(_ context.Context, _ *billing.InvoiceEvent) error {
+			return nil
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -195,24 +200,23 @@ func TestOmitzeroSlicesHostVarsAndErrorHandling(t *testing.T) {
 		t.Fatalf("expected 500 APIError and OnError callback, got err=%v logged500=%v", err, logged500)
 	}
 
-	// Concurrent handler re-wiring while requests are in flight (-race check)
+	// Concurrent webhook requests in flight (-race check)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range 20 {
-			srv.Webhook("s3cr3t", func(_ context.Context, _ *billing.InvoiceEvent) error { return nil })
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 20 {
-			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader("{\"event_id\":\"ev_1\"}"))
-			req.Header.Set("X-Webhook-Secret", "s3cr3t")
-			srv.ServeHTTP(rec, req)
-		}
-	}()
+	for range 2 {
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader("{\"event_id\":\"ev_1\"}"))
+				req.Header.Set("X-Webhook-Secret", "s3cr3t")
+				srv.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("expected 200 OK, got %d", rec.Code)
+				}
+			}
+		}()
+	}
 	wg.Wait()
 }
 `

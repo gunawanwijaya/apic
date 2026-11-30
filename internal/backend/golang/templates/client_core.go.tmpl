@@ -55,6 +55,7 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path stri
 		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
 	}
 	rawURL := base + path
+{{- if .ServerSpec.Variables }}
 	var templatedHost string
 	if schemeIdx := strings.Index(rawURL, "://"); schemeIdx >= 0 {
 		host, rest, hasSlash := strings.Cut(rawURL[schemeIdx+3:], "/")
@@ -66,6 +67,7 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path stri
 			}
 		}
 	}
+{{- end }}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		if rc, ok := body.(io.Closer); ok {
@@ -73,10 +75,12 @@ func (_apicRuntime) newRequest(ctx context.Context, c *Client, method, path stri
 		}
 		return nil, err
 	}
+{{- if .ServerSpec.Variables }}
 	if templatedHost != "" {
 		req.URL.Host = templatedHost
 		req.Host = templatedHost
 	}
+{{- end }}
 	for k, vv := range hdrs {
 		for _, v := range vv {
 			req.Header.Add(k, v)
@@ -104,6 +108,32 @@ func _apicDecodeStatusError[T any](status int, ct string, raw []byte) error {
 		Raw:         append(json.RawMessage(nil), trimmed...),
 	}
 }
+
+{{- range .ErrorDecoders }}
+func {{ .FuncName }}(status int, ct string, raw []byte) error {
+{{- if .ExactErrors }}
+	switch status {
+{{- range .ExactErrors }}
+	case {{ .StatusCode }}:
+		return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+{{- end }}
+	}
+{{- end }}
+{{- if .RangeErrors }}
+	switch status / 100 {
+{{- range .RangeErrors }}
+	case {{ .RangeClass }}:
+		return _apicDecodeStatusError[{{ .GoType }}](status, ct, raw)
+{{- end }}
+	}
+{{- end }}
+{{- if .DefaultError }}
+	return _apicDecodeStatusError[{{ .DefaultError.GoType }}](status, ct, raw)
+{{- else }}
+	return nil
+{{- end }}
+}
+{{- end }}
 {{- end }}
 
 func (_apicRuntime) decodeResponse(resp *http.Response{{ if .HasTypedErrors }}, errFn func(int, string, []byte) error{{ end }}) ([]byte, error) {

@@ -171,18 +171,20 @@ func TestComponentRefRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected RepoInput field order: %v, %v, %v", rt.Field(0).Name, rt.Field(1).Name, rt.Field(2).Name)
 	}
 
-	srv := NewServer().CreateRepo(func(ctx context.Context, req CreateRepoRequest) (CreateRepoResponse, error) {
-		var page int64
-		if req.PerPage != nil {
-			page = *req.PerPage
-		}
-		return CreateRepoResponse{
-			Repo: Repo{
-				ID:         100 + page,
-				FullName:   req.Org + "/" + req.ZetaName,
-				Visibility: req.Visibility,
-			},
-		}, nil
+	srv := NewServer(Handlers{
+		CreateRepo: func(ctx context.Context, req CreateRepoRequest) (CreateRepoResponse, error) {
+			var page int64
+			if req.PerPage != nil {
+				page = *req.PerPage
+			}
+			return CreateRepoResponse{
+				Repo: Repo{
+					ID:         100 + page,
+					FullName:   req.Org + "/" + req.ZetaName,
+					Visibility: req.Visibility,
+				},
+			}, nil
+		},
 	})
 
 	ts := httptest.NewServer(srv)

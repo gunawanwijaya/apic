@@ -147,16 +147,17 @@ import (
 
 func TestRoundTrip(t *testing.T) {
 	t.Parallel()
-	srv := schema31.NewServer().
-		CreateItem(func(_ context.Context, req schema31.CreateItemRequest) (schema31.CreateItemResponse, error) {
+	srv := schema31.NewServer(schema31.Handlers{
+		CreateItem: func(_ context.Context, req schema31.CreateItemRequest) (schema31.CreateItemResponse, error) {
 			if req.ID != "1" || req.Nickname != nil || req.Status != schema31.ItemStatusPending || req.Labels["env"] != "prod" {
 				t.Fatalf("unexpected request: %+v", req)
 			}
 			return schema31.CreateItemResponse{Result: schema31.ItemStatusDone}, nil
-		}).
-		GetCounts(func(_ context.Context, _ schema31.GetCountsRequest) (schema31.GetCountsResponse, error) {
+		},
+		GetCounts: func(_ context.Context, _ schema31.GetCountsRequest) (schema31.GetCountsResponse, error) {
 			return schema31.GetCountsResponse{Result: map[string]int64{"a": 3}}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

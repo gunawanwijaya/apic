@@ -59,20 +59,11 @@ type schemaView struct {
 	Union  *unionView
 }
 
-type defaultGetterView struct {
-	MethodName  string
-	FieldName   string
-	ReturnType  string
-	DefaultExpr string
-	IsBytes     bool
-}
-
 type structView struct {
 	Name          string
 	Doc           string
 	Embeds        []string
 	Fields        []fieldView
-	Defaults      []defaultGetterView
 	HasFile       bool
 	HasUploadBody string
 	HoistBody     string
@@ -163,7 +154,6 @@ type paramView struct {
 	IsDate       bool
 	ExplodeFalse bool
 	Delimiter    string
-	DefaultExpr  string
 }
 
 func (p paramView) scalarExpr(expr string) string {
@@ -245,6 +235,80 @@ type errorCaseView struct {
 	ContentType string // "application/problem+json" or "application/json"
 }
 
+type errorDecoderView struct {
+	FuncName     string
+	ExactErrors  []errorCaseView
+	RangeErrors  []errorCaseView
+	DefaultError *errorCaseView
+}
+
+type serverRouteFlags struct {
+	HasStdRoute              bool
+	HasUploadRoute           bool
+	HasEmptyStdRoute         bool
+	HasServerJSONBody        bool
+	HasServerQuery           bool
+	HasServerPathStr         bool
+	HasServerPathStrEnum     bool
+	HasServerQueryReqStr     bool
+	HasServerQueryReqStrEnum bool
+	HasServerQueryOptStr     bool
+	HasServerQueryOptStrEnum bool
+	HasServerQueryReq        bool
+	HasServerQueryOpt        bool
+}
+
+func inspectServerRoutes(methods []methodView) serverRouteFlags {
+	var f serverRouteFlags
+	for _, m := range methods {
+		if m.StreamMode == "" && !m.ResponseBinary {
+			if m.HasUpload {
+				f.HasUploadRoute = true
+			} else {
+				f.HasStdRoute = true
+				if m.ResponseEmpty && len(m.ResponseHeaders) == 0 {
+					f.HasEmptyStdRoute = true
+				}
+			}
+		}
+		if m.HasBody && !m.TextBody && !m.FormBody && !m.HasUpload {
+			f.HasServerJSONBody = true
+		}
+		if len(m.QueryParams) > 0 || m.QueryString != nil {
+			f.HasServerQuery = true
+		}
+		for _, p := range m.PathParams {
+			if p.ScalarType == "string" {
+				if p.ElemType == "string" {
+					f.HasServerPathStr = true
+				} else {
+					f.HasServerPathStrEnum = true
+				}
+			}
+		}
+		for _, p := range m.QueryParams {
+			if p.IsSlice {
+				continue
+			}
+			switch {
+			case p.Required && p.ScalarType == "string" && p.ElemType == "string":
+				f.HasServerQueryReqStr = true
+			case p.Required && p.ScalarType == "string":
+				f.HasServerQueryReqStrEnum = true
+			case !p.Required && p.ScalarType == "string" && p.ElemType == "string":
+				f.HasServerQueryOptStr = true
+			case !p.Required && p.ScalarType == "string":
+				f.HasServerQueryOptStrEnum = true
+			case p.Required && !p.IsBytes && p.ElemType == p.ScalarType:
+				f.HasServerQueryReq = true
+			case !p.Required && !p.IsBytes && p.ElemType == p.ScalarType:
+				f.HasServerQueryOpt = true
+			}
+		}
+	}
+	return f
+}
+
 type methodView struct {
 	HTTPMethod             string
 	Path                   string
@@ -269,7 +333,6 @@ type methodView struct {
 	QueryString            *queryStringView
 	RequestType            string
 	RequestFields          []fieldView
-	RequestDefaults        []defaultGetterView
 	ResponseType           string
 	ResponseGoType         string
 	ResponseEmbedded       bool
@@ -282,6 +345,7 @@ type methodView struct {
 	ExactErrors            []errorCaseView
 	RangeErrors            []errorCaseView
 	DefaultError           *errorCaseView
+	ErrorDecoderFunc       string
 	StreamMode             string // "", "sse", "ndjson", or "jsonseq"
 	StreamContentType      string
 	RequireAuth            bool
@@ -290,4 +354,20 @@ type methodView struct {
 
 func (m methodView) HasTypedErrors() bool {
 	return len(m.ExactErrors) > 0 || len(m.RangeErrors) > 0 || m.DefaultError != nil
+}
+
+func (m methodView) HasRequestParams() bool {
+	return len(m.PathParams) > 0 || len(m.QueryParams) > 0 || len(m.HeaderParams) > 0 || len(m.CookieParams) > 0 || m.QueryString != nil
+}
+
+func (m methodView) NeedsDirectQueryVar() bool {
+	if m.QueryString != nil {
+		return true
+	}
+	for _, p := range m.QueryParams {
+		if p.IsSlice || p.IsBytes || (p.ScalarType != "string" && p.ElemType != p.ScalarType) {
+			return true
+		}
+	}
+	return false
 }

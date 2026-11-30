@@ -1,6 +1,14 @@
 {{ define "types_union_unmarshal" -}}
+{{- if or .HasDiscUnion .HasOverlap }}
+func _apicDecodeVariant[T any](raw []byte) (T, error) {
+	var v T
+	err := json.Unmarshal(raw, &v)
+	return v, err
+}
+{{- end }}
+
 {{- if .HasDiscUnion }}
-func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *json.RawMessage, valDst any, alloc func(string) any) error {
+func _apicUnmarshalDiscriminated[V any](data []byte, prop string, rawDst *json.RawMessage, valDst *V, decode func(string, []byte) (V, error)) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -22,26 +30,22 @@ func (_apicRuntime) unmarshalDiscriminated(data []byte, prop string, rawDst *jso
 			}
 		}
 	}
-	ptr := alloc(tag)
-	if ptr == nil {
-		return nil
-	}
-	if err := json.Unmarshal(trimmed, ptr); err != nil {
+	v, err := decode(tag, trimmed)
+	if err != nil {
 		return err
 	}
-	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	*valDst = v
 	return nil
 }
 {{- end }}
 
 {{- if .HasOverlap }}
 type _apicOverlapSpec struct {
-	alloc func() any
 	known []string
 	req   []string
 }
 
-func (_apicRuntime) unmarshalOverlap(data []byte, rawDst *json.RawMessage, valDst any, specs []_apicOverlapSpec) error {
+func _apicUnmarshalOverlap[V any](data []byte, rawDst *json.RawMessage, valDst *V, specs []_apicOverlapSpec, decode func(int, []byte) (V, error)) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
@@ -63,11 +67,11 @@ func (_apicRuntime) unmarshalOverlap(data []byte, rawDst *json.RawMessage, valDs
 	if bestIdx < 0 {
 		return nil
 	}
-	ptr := specs[bestIdx].alloc()
-	if err := json.Unmarshal(trimmed, ptr); err != nil {
+	v, err := decode(bestIdx, trimmed)
+	if err != nil {
 		return err
 	}
-	reflect.ValueOf(valDst).Elem().Set(reflect.ValueOf(ptr).Elem())
+	*valDst = v
 	return nil
 }
 

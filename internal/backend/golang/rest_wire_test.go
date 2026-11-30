@@ -156,8 +156,8 @@ func TestRESTWireRoundTrip(t *testing.T) {
 	fixedTime := time.Date(2026, 11, 28, 16, 30, 0, 0, time.UTC)
 	expHeaderTime := fixedTime.Add(time.Hour)
 
-	srv := NewServer().
-		IssueToken(func(ctx context.Context, req IssueTokenRequest) (IssueTokenResponse, error) {
+	srv := NewServer(Handlers{
+		IssueToken: func(ctx context.Context, req IssueTokenRequest) (IssueTokenResponse, error) {
 			if req.SessionID != "sess-xyz" {
 				t.Errorf("cookie session_id = %q, want sess-xyz", req.SessionID)
 			}
@@ -190,8 +190,8 @@ func TestRESTWireRoundTrip(t *testing.T) {
 				XExpiresAt:          &expHeaderTime,
 				XScopes:             []string{"read", "write"},
 			}, nil
-		}).
-		ListItems(func(ctx context.Context, req ListItemsRequest) (ListItemsResponse, error) {
+		},
+		ListItems: func(ctx context.Context, req ListItemsRequest) (ListItemsResponse, error) {
 			if !reflect.DeepEqual(req.Tags, []string{"go", "openapi", "sdk"}) {
 				t.Errorf("tags = %v", req.Tags)
 			}
@@ -213,7 +213,8 @@ func TestRESTWireRoundTrip(t *testing.T) {
 					EchoQ: *req.Filter.Q,
 				},
 			}, nil
-		})
+		},
+	})
 
 	spy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth/token" {

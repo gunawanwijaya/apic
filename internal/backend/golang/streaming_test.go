@@ -126,8 +126,8 @@ import (
 
 func TestSSENDJSONAndBinary(t *testing.T) {
 	t.Parallel()
-	srv := streamapi.NewServer().
-		StreamSSE(func(_ context.Context, req streamapi.StreamSSERequest) iter.Seq2[streamapi.StreamSSEResponse, error] {
+	srv := streamapi.NewServer(streamapi.Handlers{
+		StreamSSE: func(_ context.Context, req streamapi.StreamSSERequest) iter.Seq2[streamapi.StreamSSEResponse, error] {
 			return func(yield func(streamapi.StreamSSEResponse, error) bool) {
 				if req.Prompt == "deny" {
 					yield(streamapi.StreamSSEResponse{}, &streamapi.APIError{ErrorCode: http.StatusForbidden, Description: "denied"})
@@ -141,8 +141,8 @@ func TestSSENDJSONAndBinary(t *testing.T) {
 					}
 				}
 			}
-		}).
-		StreamLogs(func(_ context.Context, _ streamapi.StreamLogsRequest) iter.Seq2[streamapi.StreamLogsResponse, error] {
+		},
+		StreamLogs: func(_ context.Context, _ streamapi.StreamLogsRequest) iter.Seq2[streamapi.StreamLogsResponse, error] {
 			return func(yield func(streamapi.StreamLogsResponse, error) bool) {
 				for _, line := range []string{"boot", "ready", "done"} {
 					if !yield(streamapi.StreamLogsResponse{Result: line}, nil) {
@@ -150,8 +150,8 @@ func TestSSENDJSONAndBinary(t *testing.T) {
 					}
 				}
 			}
-		}).
-		DownloadFile(func(_ context.Context, req streamapi.DownloadFileRequest) (streamapi.DownloadFileResponse, error) {
+		},
+		DownloadFile: func(_ context.Context, req streamapi.DownloadFileRequest) (streamapi.DownloadFileResponse, error) {
 			if req.ID == "missing" {
 				return streamapi.DownloadFileResponse{}, &streamapi.APIError{ErrorCode: http.StatusNotFound, Description: "not found"}
 			}
@@ -159,7 +159,8 @@ func TestSSENDJSONAndBinary(t *testing.T) {
 				Body:        io.NopCloser(bytes.NewReader([]byte("PNG_DATA_" + req.ID))),
 				ContentType: "image/png",
 			}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

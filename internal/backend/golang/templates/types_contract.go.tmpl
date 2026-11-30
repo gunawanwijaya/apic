@@ -1,20 +1,10 @@
 {{ define "types_contract" -}}
 {{ range .Methods -}}
-{{- $reqType := .RequestType -}}
 type {{ .RequestType }} struct {
 {{- range .RequestFields }}
 	{{ .Name }} {{ .Type }} `json:{{ printf "%q" .JSONTag }}`
 {{- end }}
 }
-{{- range .RequestDefaults }}
-
-func (r {{ $reqType }}) {{ .MethodName }}() {{ .ReturnType }} {
-	if r.{{ .FieldName }} != nil {
-		return {{ if not .IsBytes }}*{{ end }}r.{{ .FieldName }}
-	}
-	return {{ .DefaultExpr }}
-}
-{{- end }}
 {{- if .HasUpload }}
 {{- if $.EnableClient }}
 func (r {{ .RequestType }}) _hasUpload() bool {

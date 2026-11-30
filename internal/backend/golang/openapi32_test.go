@@ -142,24 +142,25 @@ import (
 func TestRoundTrip32(t *testing.T) {
 	t.Parallel()
 	purged := ""
-	srv := NewServer().
-		QueryEvents(func(ctx context.Context, req QueryEventsRequest) iter.Seq2[QueryEventsResponse, error] {
+	srv := NewServer(Handlers{
+		QueryEvents: func(ctx context.Context, req QueryEventsRequest) iter.Seq2[QueryEventsResponse, error] {
 			return func(yield func(QueryEventsResponse, error) bool) {
 				if !yield(QueryEventsResponse{Event: Event{Value: KnownEvent{Kind: "known", ID: 42}}}, nil) {
 					return
 				}
 			}
-		}).
-		StreamLogs(func(ctx context.Context, req StreamLogsRequest) iter.Seq2[StreamLogsResponse, error] {
+		},
+		StreamLogs: func(ctx context.Context, req StreamLogsRequest) iter.Seq2[StreamLogsResponse, error] {
 			return func(yield func(StreamLogsResponse, error) bool) {
 				_ = yield(StreamLogsResponse{LogLine: LogLine{Msg: "alpha"}}, nil)
 				_ = yield(StreamLogsResponse{LogLine: LogLine{Msg: "beta"}}, nil)
 			}
-		}).
-		PurgeCache(func(ctx context.Context, req PurgeCacheRequest) (PurgeCacheResponse, error) {
+		},
+		PurgeCache: func(ctx context.Context, req PurgeCacheRequest) (PurgeCacheResponse, error) {
 			purged = req.Key
 			return PurgeCacheResponse{}, nil
-		})
+		},
+	})
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

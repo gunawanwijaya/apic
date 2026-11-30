@@ -37,10 +37,7 @@ type {{ $u.VariantIface }} interface {
 func ({{ .TypeName }}) {{ $u.MarkerMethod }}() string { return {{ printf "%q" .Tag }} }
 {{ end }}
 func (u {{ $u.Name }}) MarshalJSON() ([]byte, error) {
-	if _apic.isNilVariant(u.Value) {
-		return _apic.marshalRawOrNull(u.Raw)
-	}
-	return _apic.marshalVariant(u.Value, {{ printf "%q" $u.DiscriminatorProp }}, u.Value.{{$u.MarkerMethod }}())
+	return _apic.marshalVariant(u.Value, u.Raw, {{ printf "%q" $u.DiscriminatorProp }}, {{ if $u.DiscriminatorProp }}func() string { return u.Value.{{ $u.MarkerMethod }}() }{{ else }}nil{{ end }})
 }
 
 func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
@@ -70,17 +67,17 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 {{- end }}
 {{- end }}
 {{- if $u.DiscriminatorProp }}
-	return _apic.unmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string) any {
+	return _apicUnmarshalDiscriminated(data, {{ printf "%q" $u.DiscriminatorProp }}, &u.Raw, &u.Value, func(tag string, raw []byte) ({{ $u.VariantIface }}, error) {
 		switch tag {
 {{- range $u.DiscriminatorCases }}
 		case {{ printf "%q" .Tag }}:
-			return new({{ .TypeName }})
+			return _apicDecodeVariant[{{ .TypeName }}](raw)
 {{- end }}
 		default:
 {{- if $u.DefaultVariant }}
-			return new({{ $u.DefaultVariant }})
+			return _apicDecodeVariant[{{ $u.DefaultVariant }}](raw)
 {{- else }}
-			return nil
+			return nil, nil
 {{- end }}
 		}
 	})
@@ -116,10 +113,19 @@ func (u *{{ $u.Name }}) UnmarshalJSON(data []byte) error {
 	u.Value = v
 	return nil
 {{- else if $u.OverlapCases }}
-	return _apic.unmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
+	return _apicUnmarshalOverlap(data, &u.Raw, &u.Value, []_apicOverlapSpec{
 {{- range $u.OverlapCases }}
-		{func() any { return new({{ .TypeName }}) }, {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }}},
+		{ {{ .KnownKeysLiteral }}, {{ .ReqKeysLiteral }} },
 {{- end }}
+	}, func(idx int, raw []byte) ({{ $u.VariantIface }}, error) {
+		switch idx {
+{{- range $u.OverlapCases }}
+		case {{ .Index }}:
+			return _apicDecodeVariant[{{ .TypeName }}](raw)
+{{- end }}
+		default:
+			return nil, nil
+		}
 	})
 {{- end }}
 }
