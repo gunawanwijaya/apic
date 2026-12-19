@@ -306,3 +306,28 @@ paths:
 		}
 	}
 }
+
+func TestNormalizeWSDLNeedResume(t *testing.T) {
+	e := NewEngine("0.7.2")
+	wsdlRoot := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="http://ex.test/s" targetNamespace="http://ex.test/s">
+  <wsdl:types><xs:schema><xs:import namespace="http://ex.test/s" schemaLocation="types.xsd"/></xs:schema></wsdl:types>
+  <wsdl:message name="Req"><wsdl:part name="p" element="tns:Ping"/></wsdl:message>
+  <wsdl:message name="Res"><wsdl:part name="p" element="tns:Pong"/></wsdl:message>
+  <wsdl:portType name="PT"><wsdl:operation name="Ping"><wsdl:input message="tns:Req"/><wsdl:output message="tns:Res"/></wsdl:operation></wsdl:portType>
+  <wsdl:binding name="B" type="tns:PT"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/><wsdl:operation name="Ping"><soap:operation soapAction=""/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation></wsdl:binding>
+</wsdl:definitions>`
+
+	data, errs := decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{Input: wsdlRoot})))
+	if len(errs) != 0 || data["status"] != "need" {
+		t.Fatalf("expected need for WSDL import, got data=%v errs=%v", data, errs)
+	}
+	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session: data["session"].(string),
+		Resolved: map[string]string{
+			"types.xsd": `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://ex.test/s"><xs:element name="Ping" type="xs:string"/><xs:element name="Pong" type="xs:string"/></xs:schema>`,
+		},
+	})))
+	if len(errs) != 0 || data["status"] != "done" || data["source_format"] != "wsdl@1.1" {
+		t.Fatalf("expected done WSDL normalize, got data=%v errs=%v", data, errs)
+	}
+}

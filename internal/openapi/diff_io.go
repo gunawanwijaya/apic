@@ -32,7 +32,7 @@ func primaryBodyInfo(doc *Document, rb *RequestBody) (string, *Schema) {
 	if rb == nil {
 		return "", nil
 	}
-	for _, ct := range []string{"application/json", "multipart/form-data", "application/x-www-form-urlencoded", "text/plain"} {
+	for _, ct := range []string{"application/json", "application/xml", "application/soap+xml", "multipart/form-data", "application/x-www-form-urlencoded", "text/plain"} {
 		if mt := findMedia(doc, rb.Content, ct); mt != nil {
 			if mt.Schema != nil {
 				return ct, mt.Schema
@@ -110,6 +110,8 @@ func primaryResponseInfo(doc *Document, resps map[string]*Response) (code string
 		}
 		for _, media := range []string{
 			"application/json",
+			"application/xml",
+			"application/soap+xml",
 			"text/plain",
 			"text/event-stream",
 			"application/x-ndjson",
@@ -166,7 +168,7 @@ func errorResponseMediaInfo(doc *Document, r *Response) (ct string, sig string) 
 	if r == nil || len(r.Content) == 0 {
 		return "", "empty"
 	}
-	for _, media := range []string{"application/problem+json", "application/json"} {
+	for _, media := range []string{"application/problem+json", "application/json", "application/xml", "application/soap+xml"} {
 		if mt := findMedia(doc, r.Content, media); mt != nil {
 			if mt.Schema == nil && media == "application/problem+json" {
 				return media, "problem"

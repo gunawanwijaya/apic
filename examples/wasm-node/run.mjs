@@ -229,6 +229,24 @@ const r3 = callRaw(OP_RESUME, {
 assert.equal(r3.data.status, "done");
 assert.equal(r3.data.spec.openapi, "3.2.1");
 
+// 3b. WSDL 1.1 need/resume coroutine
+const w1 = callRaw(OP_NORMALIZE, {
+  input:
+    '<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="http://ex.test/s" targetNamespace="http://ex.test/s"><wsdl:types><xs:schema><xs:import namespace="http://ex.test/s" schemaLocation="types.xsd"/></xs:schema></wsdl:types><wsdl:message name="Req"><wsdl:part name="p" element="tns:Ping"/></wsdl:message><wsdl:message name="Res"><wsdl:part name="p" element="tns:Pong"/></wsdl:message><wsdl:portType name="PT"><wsdl:operation name="Ping"><wsdl:input message="tns:Req"/><wsdl:output message="tns:Res"/></wsdl:operation></wsdl:portType><wsdl:binding name="B" type="tns:PT"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/><wsdl:operation name="Ping"><soap:operation soapAction=""/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation></wsdl:binding></wsdl:definitions>',
+});
+assert.equal(w1.data.status, "need");
+assert.deepEqual(w1.data.refs, ["types.xsd"]);
+const w2 = callRaw(OP_RESUME, {
+  session: w1.data.session,
+  resolved: {
+    "types.xsd":
+      '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://ex.test/s"><xs:element name="Ping" type="xs:string"/><xs:element name="Pong" type="xs:string"/></xs:schema>',
+  },
+});
+assert.equal(w2.data.status, "done");
+assert.equal(w2.data.source_format, "wsdl@1.1");
+assert.equal(w2.data.spec.openapi, "3.2.1");
+
 // 4. Semantic diff + OP_CLEAR
 const diffRes = callRaw(OP_DIFF, {
   base: JSON.stringify(vRes.data.spec),

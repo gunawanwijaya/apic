@@ -240,13 +240,13 @@ func resolveOutputYAML(outPath, inPath string, raw []byte) (bool, error) {
 		}
 	}
 	switch strings.ToLower(filepath.Ext(inPath)) {
-	case ".json":
+	case ".json", ".wsdl", ".xsd", ".xml":
 		return false, nil
 	case ".yaml", ".yml":
 		return true, nil
 	}
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) > 0 && trimmed[0] != '{' {
+	if len(trimmed) > 0 && trimmed[0] != '{' && trimmed[0] != '<' {
 		return true, nil
 	}
 	return false, nil

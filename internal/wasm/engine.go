@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gunawanwijaya/apic/internal/openapi"
+	"github.com/gunawanwijaya/apic/internal/wsdl"
 	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
@@ -153,7 +154,7 @@ func (e *Engine) Call(opcode uint32, input []byte) []byte {
 				ABI:           ABIVersion,
 				Version:       e.version,
 				Target:        openapi.Version32,
-				Formats:       []string{"openapi@3.2", "openapi@3.1", "openapi@3.0", "swagger@2.0"},
+				Formats:       []string{"openapi@3.2", "openapi@3.1", "openapi@3.0", "swagger@2.0", "wsdl@1.1", "xsd@1.0"},
 				MaxFrameBytes: MaxFrameBytes,
 			},
 		})
@@ -179,11 +180,19 @@ func (e *Engine) handleNormalize(input []byte) []byte {
 		return ErrorEnvelope("E_INVALID_INPUT", "missing required field 'input'")
 	}
 
-	rootJSON, err := yaml.ToJSON([]byte(req.Input))
-	if err != nil {
-		return ErrorEnvelope("E_PARSE_FAILED", fmt.Sprintf("decode spec: %v", err))
+	var rootBytes []byte
+	var srcFmt string
+	if wsdl.IsXML([]byte(req.Input)) {
+		rootBytes = []byte(req.Input)
+		srcFmt = wsdl.DetectFormat(rootBytes)
+	} else {
+		rootJSON, err := yaml.ToJSON([]byte(req.Input))
+		if err != nil {
+			return ErrorEnvelope("E_PARSE_FAILED", fmt.Sprintf("decode spec: %v", err))
+		}
+		rootBytes = rootJSON
+		srcFmt = detectSourceFormat(rootJSON)
 	}
-	srcFmt := detectSourceFormat(rootJSON)
 
 	includeWebhooks := true
 	if req.IncludeWebhooks != nil {
@@ -191,7 +200,7 @@ func (e *Engine) handleNormalize(input []byte) []byte {
 	}
 
 	sess := &normSession{
-		rootJSON:        rootJSON,
+		rootJSON:        rootBytes,
 		sourceFormat:    srcFmt,
 		target:          strings.TrimSpace(req.Target),
 		baseRef:         strings.TrimSpace(req.BaseRef),

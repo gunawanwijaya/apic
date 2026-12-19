@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gunawanwijaya/apic/internal/wsdl"
 	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
@@ -102,6 +103,24 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 	targetVer, err := normalizeTarget(opts.Target)
 	if err != nil {
 		return nil, err
+	}
+
+	if wsdl.IsXML(raw) {
+		var wRes wsdl.Resolver
+		if opts.Resolver != nil {
+			wRes = wsdl.Resolver(opts.Resolver)
+		}
+		oasJSON, err := wsdl.ConvertToOpenAPI(raw, wsdl.Options{
+			BaseRef:  opts.BaseRef,
+			Resolver: wRes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if targetVer == Version32 {
+			return oasJSON, nil
+		}
+		raw = oasJSON
 	}
 
 	jsonBytes, err := yaml.ToJSON(raw)

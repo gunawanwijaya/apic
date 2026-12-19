@@ -129,7 +129,16 @@ function call(opcode, payload) {
   } finally {
     dealloc(outPtr, outLen);
   }
-  return JSON.parse(decoder.decode(outBytes));
+  const text = decoder.decode(outBytes);
+  if (typeof JSON.rawJSON === "function") {
+    return JSON.parse(text, (_k, v, ctx) => {
+      if (typeof v === "number" && ctx && typeof ctx.source === "string" && !Number.isSafeInteger(v) && /^-?\d+$/.test(ctx.source)) {
+        return JSON.rawJSON(ctx.source);
+      }
+      return v;
+    });
+  }
+  return JSON.parse(text);
 }
 
 let res = call(OP_NORMALIZE, { input: fs.readFileSync(specPath, "utf8") });

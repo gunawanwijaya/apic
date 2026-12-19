@@ -150,7 +150,8 @@ http.ListenAndServe(":8080", srv)
 | **OpenAPI 3.0** | `3.0.0` – `3.0.4` | JSON, YAML 1.2 | Upgrades `nullable: true` to type unions/nullable schemas, normalizes `exclusiveMinimum`/`Maximum`, bundles local `$ref` shards, and lifts component `parameters`, `requestBodies`, `responses`, and `headers`. |
 | **OpenAPI 3.1** | `3.1.0` – `3.1.1` | JSON, YAML 1.2 | Hoists JSON Schema 2020-12 `$defs` into `#/components/schemas/`, preserves boolean schemas (`true`/`false`), handles `const` discriminators, and normalizes multi-type arrays (`["string", "null"]`). |
 | **OpenAPI 3.2** | `3.2.0` – `3.2.1` | JSON, YAML 1.2 | Native target for `apic generate`: supports HTTP `QUERY`, `additionalOperations`, `in: "querystring"`, SSE/NDJSON/JSON-Seq `itemSchema` streaming (`iter.Seq2`), and `discriminator.defaultMapping`. |
-| **External `$ref`s** | All above | Unified Resolver | All external local and remote `$ref`s delegate to `-resolver <cmd>` (CLI) or `need`/`resume` (WASM); implicit directory/network access is forbidden. |
+| **WSDL 1.1 / XSD 1.0** | SOAP 1.1 / 1.2 (`document/literal`), standalone XSD | OpenAPI 3.2.1 | Auto-detected by leading `<`; compiles XSD types/facets/attributes/unions/choices + `x-soap` metadata; fails closed on `rpc/encoded`, `xs:redefine`, and WSDL 2.0. |
+| **External `$ref`s / Imports** | All above | Unified Resolver | All external local and remote `$ref`/imports delegate to `-resolver <cmd>` (CLI) or `need`/`resume` (WASM); implicit directory/network access is forbidden. |
 
 ### Battle-Tested Real-World API Corpus (`make smoke-corpus`)
 
