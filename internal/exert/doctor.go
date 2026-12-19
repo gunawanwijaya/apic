@@ -30,9 +30,9 @@ func (e *env) runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	opts := bindOutputFlags(fs, e.dir)
-	strictGo := fs.Bool("strict-go", true, "Require Go major.minor to match go.mod directive")
+	strictGo := fs.Bool("strict-go", true, "Require Go major.minor to satisfy go.mod minimum")
 	lintMajor := fs.Int("lint-major", 2, "Required golangci-lint major version (0 to skip)")
-	requireHooks := fs.Bool("hooks", false, "Require git core.hooksPath=.githooks")
+	requireHooks := fs.Bool("hooks", false, "Require managed git pre-commit hook")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -81,13 +81,13 @@ func (e *env) evaluateDoctor(dir string, strictGo bool, lintMajor int, requireHo
 	out, _, err := e.runner.Run(ctx, dir, "go", "env", "GOVERSION", "GOROOT")
 	fields := strings.Fields(string(out))
 	if err != nil || len(fields) < 2 {
-		add("go", false, "go toolchain not runnable in PATH (install via mise install)")
+		add("go", false, "go toolchain not runnable in PATH")
 	} else {
 		cliVer, goroot := strings.TrimPrefix(fields[0], "go"), fields[1]
 		rtVer := strings.TrimPrefix(e.goVersion, "go")
 		if modErr == nil && strictGo && wantMM != "" {
-			if majorMinor(cliVer) != wantMM || majorMinor(rtVer) != wantMM {
-				add("go", false, fmt.Sprintf("go.mod requires go %s.x (cli=%s runtime=%s); run 'mise install'", wantMM, cliVer, rtVer))
+			if !versionAtLeast(cliVer, wantMM) || !versionAtLeast(rtVer, wantMM) {
+				add("go", false, fmt.Sprintf("go.mod requires go >= %s (cli=%s runtime=%s)", wantMM, cliVer, rtVer))
 			} else {
 				add("go", true, "go"+cliVer)
 			}
@@ -109,7 +109,7 @@ func (e *env) evaluateDoctor(dir string, strictGo bool, lintMajor int, requireHo
 	if lintMajor > 0 {
 		lintBin, err := e.runner.LookPath("golangci-lint")
 		if err != nil {
-			add("golangci-lint", false, fmt.Sprintf("golangci-lint v%d.x required in PATH (run 'mise install')", lintMajor))
+			add("golangci-lint", false, fmt.Sprintf("golangci-lint v%d.x required in PATH", lintMajor))
 		} else {
 			vOut, vErrOut, vErr := e.runner.Run(ctx, dir, lintBin, "--version")
 			combined := strings.TrimSpace(string(vOut) + " " + string(vErrOut))
@@ -126,12 +126,11 @@ func (e *env) evaluateDoctor(dir string, strictGo bool, lintMajor int, requireHo
 	if _, err := e.runner.LookPath("git"); err != nil {
 		add("git", false, "git not found in PATH")
 	} else if requireHooks {
-		hOut, _, hErr := e.runner.Run(ctx, dir, "git", "config", "--get", "core.hooksPath")
-		got := strings.TrimSpace(string(hOut))
-		if hErr != nil || got != ".githooks" {
-			add("git-hooks", false, "core.hooksPath is not '.githooks' (run 'make hooks' or 'rig hooks -install')")
+		hookPath, ok := e.gitHookStatus(ctx, dir)
+		if !ok {
+			add("git-hooks", false, "managed pre-commit hook missing (run 'make hooks')")
 		} else {
-			add("git-hooks", true, got)
+			add("git-hooks", true, hookPath)
 		}
 	} else {
 		add("git", true, "available")
@@ -147,6 +146,29 @@ func majorMinor(v string) string {
 		return parts[0] + "." + parts[1]
 	}
 	return parts[0]
+}
+
+func parseMajorMinor(v string) (int, int, bool) {
+	v = strings.TrimSpace(strings.TrimPrefix(v, "go"))
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
+
+func versionAtLeast(have, want string) bool {
+	hMaj, hMin, ok1 := parseMajorMinor(have)
+	wMaj, wMin, ok2 := parseMajorMinor(want)
+	if !ok1 || !ok2 {
+		return majorMinor(have) == majorMinor(want)
+	}
+	return hMaj > wMaj || (hMaj == wMaj && hMin >= wMin)
 }
 
 func parseLintMajor(s string) (int, bool) {

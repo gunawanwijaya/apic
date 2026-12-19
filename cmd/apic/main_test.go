@@ -136,7 +136,7 @@ func TestRemoteToolScriptAndCache(t *testing.T) {
 	inPath := filepath.Join(tmp, "root.yaml")
 	outPath := filepath.Join(tmp, "bundled.json")
 	genOutPath := filepath.Join(tmp, "remote_gen.go")
-	cacheDir := filepath.Join(tmp, ".apic-cache", "refs")
+	cacheDir := filepath.Join(tmp, ".cache", "refs")
 	_ = os.WriteFile(inPath, []byte(rootSpec), 0o600)
 
 	var stdout, stderr bytes.Buffer

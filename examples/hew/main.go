@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	tgbot "github.com/gunawanwijaya/apic/cmd/hew/internal/telegram/bot"
+	tgbot "github.com/gunawanwijaya/apic/examples/hew/internal/telegram/bot"
 	"github.com/gunawanwijaya/apic/internal/openapi"
 	"github.com/gunawanwijaya/apic/internal/termui"
 	"github.com/gunawanwijaya/apic/internal/yaml"
@@ -208,7 +208,7 @@ func runSnapshot(args []string, ui *termui.UI) error {
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	in := fs.String("in", "", "Source URL or path (defaults to adapter seed URL)")
-	out := fs.String("out", "", "Destination file path (defaults to cmd/hew/internal/telegram/bot/snapshot/api@<version>.md)")
+	out := fs.String("out", "", "Destination file path (defaults to examples/hew/internal/telegram/bot/snapshot/api@<version>.md)")
 	timeout := fs.Duration("timeout", 60*time.Second, "Network crawl timeout")
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -343,7 +343,7 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
   hew pull <adapter>     [-in <url|api@10.5.md>] [-out <openapi.json|yaml|->] [-offline] [-snapshot=10.5]
   hew check <adapter>    [-in <url|api@10.5.md>] [-snapshot=10.5] [-json] [-fail-on-breaking]
-  hew snapshot <adapter> [-in <url|dir>] [-out cmd/hew/internal/telegram/bot/snapshot/api@<ver>.md]
+  hew snapshot <adapter> [-in <url|dir>] [-out examples/hew/internal/telegram/bot/snapshot/api@<ver>.md]
   hew list
   hew version`)
 }

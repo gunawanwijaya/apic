@@ -16,12 +16,52 @@ import (
 	"time"
 )
 
+const (
+	managedHookMarker      = "managed-by: apic-internal-exert"
+	managedPreCommitScript = "#!/bin/sh\n# managed-by: apic-internal-exert\nset -eu\nexec make pre-commit\n"
+)
+
+func (e *env) resolveGitHooksDir(ctx context.Context, dir string) (string, error) {
+	out, errOut, err := e.runner.Run(ctx, dir, "git", "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse --git-path hooks: %w (%s)", err, strings.TrimSpace(string(errOut)))
+	}
+	hooksDir := strings.TrimSpace(string(out))
+	if hooksDir == "" {
+		return "", fmt.Errorf("empty git hooks path")
+	}
+	if !filepath.IsAbs(hooksDir) {
+		hooksDir = filepath.Join(dir, hooksDir)
+	}
+	return hooksDir, nil
+}
+
+func (e *env) gitHookStatus(ctx context.Context, dir string) (string, bool) {
+	if out, _, err := e.runner.Run(ctx, dir, "git", "config", "--get", "core.hooksPath"); err == nil && strings.TrimSpace(string(out)) != "" {
+		return strings.TrimSpace(string(out)), false
+	}
+	hooksDir, err := e.resolveGitHooksDir(ctx, dir)
+	if err != nil {
+		return "", false
+	}
+	hookPath := filepath.Join(hooksDir, "pre-commit")
+	info, err := os.Stat(hookPath)
+	if err != nil || info.Mode()&0o111 == 0 {
+		return hookPath, false
+	}
+	raw, err := os.ReadFile(hookPath)
+	if err != nil || !strings.Contains(string(raw), managedHookMarker) {
+		return hookPath, false
+	}
+	return hookPath, true
+}
+
 func (e *env) runHooks(args []string) int {
 	fsFlag := flag.NewFlagSet("hooks", flag.ContinueOnError)
 	fsFlag.SetOutput(io.Discard)
 	opts := bindOutputFlags(fsFlag, e.dir)
-	install := fsFlag.Bool("install", false, "Configure git core.hooksPath to .githooks and chmod hook")
-	status := fsFlag.Bool("status", false, "Check whether git core.hooksPath is configured")
+	install := fsFlag.Bool("install", false, "Install managed pre-commit hook into git hooks dir")
+	status := fsFlag.Bool("status", false, "Check whether managed git pre-commit hook is installed")
 	if err := fsFlag.Parse(args); err != nil {
 		return 2
 	}
@@ -29,13 +69,12 @@ func (e *env) runHooks(args []string) int {
 	if *install || !*status {
 		return e.installGitHooks(log, opts.dir)
 	}
-	out, _, err := e.runner.Run(context.Background(), opts.dir, "git", "config", "--get", "core.hooksPath")
-	got := strings.TrimSpace(string(out))
-	if err != nil || got != ".githooks" {
-		log.Error("git hooks not active", slog.String("hooksPath", got))
+	hookPath, ok := e.gitHookStatus(context.Background(), opts.dir)
+	if !ok {
+		log.Error("git hooks not active", slog.String("hook", hookPath))
 		return 1
 	}
-	log.Info("git hooks active", slog.String("hooksPath", got))
+	log.Info("git hooks active", slog.String("hook", hookPath))
 	return 0
 }
 
@@ -43,14 +82,14 @@ func (e *env) runCheck(args []string) int {
 	fsFlag := flag.NewFlagSet("check", flag.ContinueOnError)
 	fsFlag.SetOutput(io.Discard)
 	opts := bindOutputFlags(fsFlag, e.dir)
-	install := fsFlag.Bool("install", false, "Configure git core.hooksPath to .githooks and chmod hook")
+	install := fsFlag.Bool("install", false, "Install managed pre-commit hook into git hooks dir")
 	allFiles := fsFlag.Bool("all", false, "Check all repo .go files instead of only git-staged files")
 	fix := fsFlag.Bool("fix", false, "Auto-format unformatted .go files with gofmt")
 	failFast := fsFlag.Bool("failfast", true, "Abort immediately on the first failing gate")
 	timeout := fsFlag.Duration("timeout", 20*time.Second, "Per-step execution timeout (0 = unlimited)")
 	maxDeps := fsFlag.Int("max-deps", 0, "Maximum allowed direct dependencies in go.mod (-1 = unlimited)")
 	tidy := fsFlag.Bool("tidy", true, "Verify go.mod/go.sum cleanliness via go mod tidy -diff")
-	strictGo := fsFlag.Bool("strict-go", true, "Require Go toolchain to match go.mod major.minor")
+	strictGo := fsFlag.Bool("strict-go", true, "Require Go toolchain to satisfy go.mod minimum")
 	warnLOC := fsFlag.Int("warn-loc", 450, "Fail if any source/template file exceeds this LOC")
 	runVet := fsFlag.Bool("vet", true, "Run go vet ./...")
 	lintMode := fsFlag.String("lint", "always", "Run golangci-lint: always/true (default) or never/false")
@@ -191,9 +230,20 @@ func isDisabled(v string) bool {
 }
 
 func (e *env) installGitHooks(log *slog.Logger, dir string) int {
-	hookPath := filepath.Join(dir, ".githooks", "pre-commit")
-	if _, err := os.Stat(hookPath); err != nil {
-		log.Error("hook file missing", slog.String("path", hookPath), slog.Any("err", err))
+	ctx := context.Background()
+	_, _, _ = e.runner.Run(ctx, dir, "git", "config", "--unset-all", "core.hooksPath")
+	hooksDir, err := e.resolveGitHooksDir(ctx, dir)
+	if err != nil {
+		log.Error("resolve git hooks dir failed", slog.Any("err", err))
+		return 1
+	}
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		log.Error("mkdir git hooks dir failed", slog.String("dir", hooksDir), slog.Any("err", err))
+		return 1
+	}
+	hookPath := filepath.Join(hooksDir, "pre-commit")
+	if err := os.WriteFile(hookPath, []byte(managedPreCommitScript), 0o600); err != nil {
+		log.Error("write pre-commit hook failed", slog.String("path", hookPath), slog.Any("err", err))
 		return 1
 	}
 	//nolint:gosec // G302: git hook scripts must have the executable bit set
@@ -201,12 +251,7 @@ func (e *env) installGitHooks(log *slog.Logger, dir string) int {
 		log.Error("chmod hook failed", slog.String("path", hookPath), slog.Any("err", err))
 		return 1
 	}
-	out, errOut, err := e.runner.Run(context.Background(), dir, "git", "config", "core.hooksPath", ".githooks")
-	if err != nil {
-		log.Error("git config core.hooksPath failed", slog.Any("err", err), slog.String("out", strings.TrimSpace(string(out)+string(errOut))))
-		return 1
-	}
-	log.Info("installed git hooks", slog.String("hooksPath", ".githooks"), slog.String("hook", hookPath))
+	log.Info("installed git hooks", slog.String("hook", hookPath))
 	return 0
 }
 
@@ -280,7 +325,7 @@ func (e *env) collectStagedGoFiles(dir string) ([]string, error) {
 
 func collectAllGoFiles(root string) ([]string, error) {
 	skip := map[string]bool{
-		".git": true, "bin": true, "tmp": true, "vendor": true,
+		".git": true, ".cache": true, "vendor": true,
 		"testdata": true, "node_modules": true,
 	}
 	var files []string

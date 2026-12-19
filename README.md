@@ -15,7 +15,7 @@ Most OpenAPI generators drag dozens of transitive packages into your `go.mod`, c
 
 * **One File In, One File Out, Zero `go.mod` Pollution:** Emits a single `gofmt`-formatted `*_gen.go` file with idiomatic Go initialisms, embedded `$ref` request/response structs, a symmetric `API` interface, `*Client`, `http.RoundTripper` auth transports (`http` Bearer/Basic, `apiKey`, `oauth2`, `openIdConnect` with dynamic credential hooks), typed `4xx`/`5xx`/RFC 9457 `ProblemDetails` errors, and a concurrency-safe `*Server` + `Webhook` `http.Handler`.
 * **Clean Two-Stage Compiler (`convert` -> `generate`):** Normalize messy Swagger `2.0` or OpenAPI `3.0`/`3.1` YAML shards once via `apic convert -to openapi@3.2`, then compile strict OpenAPI `3.2.x` into Go via `apic generate`—either committed for clean PR diffs or piped in memory via `stdin`/`stdout`.
-* **Hermetic by Default, Hardened for External `$ref`s:** `apic` never imports `net/http` or touches credentials during compilation, enforces `BaseDir` workspace containment (including symlink checks) and 32 MiB bounded reads on local `$ref`s, and resolves remote URLs only via an explicit `-remote-tool ./examples/ref.sh` backed by atomic `0600` disk caching under `.apic-cache/refs`.
+* **Hermetic by Default, Hardened for External `$ref`s:** `apic` never imports `net/http` or touches credentials during compilation, enforces `BaseDir` workspace containment (including symlink checks) and 32 MiB bounded reads on local `$ref`s, and resolves remote URLs only via an explicit `-remote-tool ./examples/remote-ref/ref.sh` backed by atomic `0600` disk caching under `.cache/refs`.
 * **Tree-Shaking & Layer Selection:** Compiling a massive vendor spec like GitHub or Stripe for three endpoints? Pass `-methods getPetById,uploadFile` to prune unreachable schemas and `-components client` (or `none` for types/interface only) to emit strictly what your binary needs.
 
 ---
@@ -150,11 +150,11 @@ http.ListenAndServe(":8080", srv)
 | **OpenAPI 3.0** | `3.0.0` – `3.0.4` | JSON, YAML 1.2 | Upgrades `nullable: true` to type unions/nullable schemas, normalizes `exclusiveMinimum`/`Maximum`, bundles local `$ref` shards, and lifts component `parameters`, `requestBodies`, `responses`, and `headers`. |
 | **OpenAPI 3.1** | `3.1.0` – `3.1.1` | JSON, YAML 1.2 | Hoists JSON Schema 2020-12 `$defs` into `#/components/schemas/`, preserves boolean schemas (`true`/`false`), handles `const` discriminators, and normalizes multi-type arrays (`["string", "null"]`). |
 | **OpenAPI 3.2** | `3.2.0` – `3.2.1` | JSON, YAML 1.2 | Native target for `apic generate`: supports HTTP `QUERY`, `additionalOperations`, `in: "querystring"`, SSE/NDJSON/JSON-Seq `itemSchema` streaming (`iter.Seq2`), and `discriminator.defaultMapping`. |
-| **External `$ref`s** | All above | Local & Remote | Local relative file `$ref`s bundle offline within `BaseDir` containment; remote `https://` `$ref`s execute via `-remote-tool ./examples/ref.sh` with atomic SHA-keyed caching in `.apic-cache/refs`. |
+| **External `$ref`s** | All above | Local & Remote | Local relative file `$ref`s bundle offline within `BaseDir` containment; remote `https://` `$ref`s execute via `-remote-tool ./examples/remote-ref/ref.sh` with atomic SHA-keyed caching in `.cache/refs`. |
 
 ### Battle-Tested Real-World API Corpus (`make smoke-corpus`)
 
-Every release runs [`examples/corpus.sh`](examples/corpus.sh), which fetches, converts, generates, `go vet`s, and `go build`s complete Go SDKs against five production specifications:
+Every release runs `make corpus` (`internal/exert`), which fetches, converts, generates, `go vet`s, and `go build`s complete Go SDKs against five production specifications:
 
 | Upstream API | Source Dialect | Spec Size | Real-World Edge Cases Verified |
 | :--- | :--- | :--- | :--- |
@@ -164,11 +164,11 @@ Every release runs [`examples/corpus.sh`](examples/corpus.sh), which fetches, co
 | **OpenAI API** | OpenAPI `3.1.x` YAML | ~1.6 MB | SSE streaming (`iter.Seq2`), `int64`-overflowing numeric bounds, overlapping `oneOf`/`anyOf` unions over defined string enums |
 | **Telegram Bot API** | OpenAPI `3.2.1` JSON (`hew`) | ~400 KB | 426 schemas & 194 methods, envelope unwrapping, `attach://` nested multipart hoisting, `-components none` contract split |
 
-Run one or all corpora locally (cached under `.apic-cache/corpus/`):
+Run one or all corpora locally (cached under `.cache/corpus/`):
 
 ```bash
-./examples/corpus.sh petstore   # or: stripe | github | openai | telegram | all
-REFRESH=1 ./examples/corpus.sh  # bypass cache and re-fetch latest upstream specs
+go run ./internal/exert corpus petstore           # or: stripe | github | openai | telegram | all
+go run ./internal/exert corpus -refresh all       # bypass cache and re-fetch latest upstream specs
 ```
 
 ---
@@ -176,8 +176,8 @@ REFRESH=1 ./examples/corpus.sh  # bypass cache and re-fetch latest upstream spec
 ## CLI Reference
 
 ```text
-apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/ref.sh] [-cache-dir .apic-cache/refs] [-refresh]
-apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/ref.sh]
+apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/remote-ref/ref.sh] [-cache-dir .cache/refs] [-refresh]
+apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/remote-ref/ref.sh]
 apic version
 ```
 
@@ -187,7 +187,7 @@ apic version
 | `generate -pkg <name>` | Go package name for emitted code (default `sdk`). Strictly requires an OpenAPI `3.2.x` input document. |
 | `-components <list>` | Comma-separated runtime layers to emit: `client`, `server`, `webhook` (default: all three), or `none` for pure types + `API` interface. |
 | `-methods <list>` | Comma-separated `operationId` allowlist; tree-shakes all unreachable component schemas, unions, and auth transports. |
-| `-remote-tool <path>` | Executable invoked as `<tool> <url>` to resolve remote `$ref`s (see [`examples/ref.sh`](examples/ref.sh) for `BEARER_TOKEN` / `BASIC_AUTH` support). |
+| `-remote-tool <path>` | Executable invoked as `<tool> <url>` to resolve remote `$ref`s (see [`examples/remote-ref/ref.sh`](examples/remote-ref/ref.sh) for `BEARER_TOKEN` / `BASIC_AUTH` support). |
 
 ---
 
@@ -196,8 +196,8 @@ apic version
 | Path | Purpose |
 | :--- | :--- |
 | [`examples/rest-openapi`](examples/rest-openapi) | Self-contained offline Go module (`make examples`) testing `apic convert` -> `apic generate`, Bearer auth, `iter.Seq2` SSE streaming, RFC 9457 errors, webhooks & `mockgen` under `-race` |
-| [`examples/corpus.sh`](examples/corpus.sh) | End-to-end real-world corpus runner (`petstore`, `stripe`, `github`, `openai`, `telegram`) |
-| [`examples/ref.sh`](examples/ref.sh) | Ready-to-use `-remote-tool` script (`curl` with optional `BEARER_TOKEN` / `BASIC_AUTH`) |
+| [`examples/remote-ref/`](examples/remote-ref/README.md) | Ready-to-use `-remote-tool` script (`curl` with optional `BEARER_TOKEN` / `BASIC_AUTH`) |
+| [`examples/hew/`](examples/hew/README.md) | External Telegram Bot API scraper piping OpenAPI `3.2.1` into `apic` over stdin/stdout |
 
 Every commit is gated by `rig` (`<= 450` LOC per file, `0` external dependencies in `go.mod`, `>= 80%` statement coverage on every file / `>= 85%` overall, `golangci-lint` v2, and CodeQL):
 

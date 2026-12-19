@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gunawanwijaya/apic/cmd/hew/internal/telegram/bot"
+	"github.com/gunawanwijaya/apic/examples/hew/internal/telegram/bot"
 )
 
 func TestLoadLocalAndRemote(t *testing.T) {

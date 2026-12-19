@@ -82,7 +82,7 @@ func runConvert(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *te
 	in := fs.String("in", "", "Input spec path (omit or '-' for stdin)")
 	out := fs.String("out", "", "Output path (.json, .yaml, .yml; omit or '-' for stdout)")
 	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
-	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
+	cacheDir := fs.String("cache-dir", filepath.Join(".cache", "refs"), "Disk cache directory for remote $ref bodies")
 	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -163,7 +163,7 @@ func runGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *t
 	components := fs.String("components", "", "Comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
 	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
-	cacheDir := fs.String("cache-dir", filepath.Join(".apic-cache", "refs"), "Disk cache directory for remote $ref bodies")
+	cacheDir := fs.String("cache-dir", filepath.Join(".cache", "refs"), "Disk cache directory for remote $ref bodies")
 	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -317,7 +317,7 @@ func makeRemoteFetcher(tool string) (func(ctx context.Context, rawURL string) ([
 		return nil, nil
 	}
 	if strings.EqualFold(t, "builtin") {
-		return nil, fmt.Errorf("-remote-tool builtin is not supported; pass an executable script such as -remote-tool ./examples/ref.sh")
+		return nil, fmt.Errorf("-remote-tool builtin is not supported; pass an executable script such as -remote-tool ./examples/remote-ref/ref.sh")
 	}
 	return func(ctx context.Context, rawURL string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, t, rawURL)
@@ -398,8 +398,8 @@ func formatVersion(info *debug.BuildInfo, ok bool) string {
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
-  apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/ref.sh] [-cache-dir .apic-cache/refs] [-refresh]
-  apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/ref.sh]
+  apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/remote-ref/ref.sh] [-cache-dir .cache/refs] [-refresh]
+  apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/remote-ref/ref.sh]
   apic version`)
 }
 

@@ -1,6 +1,6 @@
 module github.com/gunawanwijaya/apic/examples/rest-openapi
 
-go 1.26
+go 1.27
 
 tool (
 	github.com/gunawanwijaya/apic/cmd/apic

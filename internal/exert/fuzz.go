@@ -87,7 +87,7 @@ func (e *env) runFuzz(args []string) int {
 
 func discoverFuzzTargets(root string) ([]fuzzTarget, error) {
 	skipDirs := map[string]bool{
-		".git": true, "bin": true, "tmp": true, "vendor": true,
+		".git": true, ".cache": true, "vendor": true,
 		"testdata": true, "node_modules": true, "examples": true,
 	}
 	fset := token.NewFileSet()

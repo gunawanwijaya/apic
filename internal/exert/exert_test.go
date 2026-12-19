@@ -37,8 +37,9 @@ func newHealthyRunner(goroot string) *fakeRunner {
 		}{
 			"go env GOVERSION GOROOT":                {out: []byte("go1.26.1\n" + goroot + "\n")},
 			"/usr/local/bin/golangci-lint --version": {out: []byte("golangci-lint has version 2.15.0")},
-			"git config --get core.hooksPath":        {out: []byte(".githooks\n")},
-			"git config core.hooksPath .githooks":    {out: []byte("")},
+			"git config --get core.hooksPath":        {err: errors.New("exit status 1")},
+			"git config --unset-all core.hooksPath":  {out: []byte("")},
+			"git rev-parse --git-path hooks":         {out: []byte(".git/hooks\n")},
 			"go mod tidy -diff":                      {out: []byte("")},
 			"go vet ./...":                           {out: []byte("")},
 			"/usr/local/bin/golangci-lint run --max-issues-per-linter=1 --max-same-issues=1 ./...": {out: []byte("")},
@@ -94,8 +95,9 @@ func writeSampleRepo(t *testing.T) (dir, goroot string) {
 	goroot = filepath.Join(dir, ".fake-goroot")
 	_ = os.MkdirAll(filepath.Join(goroot, "bin"), 0o755)
 	_ = os.WriteFile(filepath.Join(goroot, "bin", "gofmt"), []byte("#!/bin/sh\n"), 0o600)
-	_ = os.MkdirAll(filepath.Join(dir, ".githooks"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, ".githooks", "pre-commit"), []byte("#!/bin/sh\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, ".git", "hooks"), 0o750)
+	_ = os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-commit"), []byte(managedPreCommitScript), 0o600)
+	_ = os.Chmod(filepath.Join(dir, ".git", "hooks", "pre-commit"), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/mod\n\ngo 1.26\n"), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, "pkg"), 0o755)
 	src := "package pkg\n\n// Add sums two ints.\n/*\nmulti-line block comment\n*/\nvar _ = 1 /* trailing */\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
@@ -176,10 +178,19 @@ func TestDoctorCheckHooksTimeoutAndFailfast(t *testing.T) {
 		t.Fatal("expected -max-deps=2 to pass")
 	}
 
+	// Newer Go toolchain satisfies minimum go.mod directive
+	e.goVersion = "go1.27.5"
+	if code := e.run([]string{"doctor"}); code != 0 {
+		t.Fatalf("expected newer Go runtime to pass: %d", code)
+	}
+	if !versionAtLeast("1.27.5", "1.26") || versionAtLeast("1.25.4", "1.26") || versionAtLeast("devel", "1.26") || versionAtLeast("1.x", "1.26") {
+		t.Fatal("unexpected versionAtLeast result")
+	}
+
 	// Toolchain failure branches
 	e.goVersion = "go1.25.4"
 	if code := e.run([]string{"doctor"}); code == 0 {
-		t.Fatal("expected Go version mismatch to fail")
+		t.Fatal("expected older Go version to fail")
 	}
 	e.goVersion = "go1.26.1"
 	r.bins["gofmt"] = "/usr/bin/other-gofmt"

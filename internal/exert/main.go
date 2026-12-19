@@ -172,6 +172,14 @@ func (e *env) run(args []string) int {
 		return e.runFuzz(args[1:])
 	case "all", "stats":
 		return e.runAll(args[1:])
+	case "x06":
+		return e.runX06(args[1:])
+	case "x07":
+		return e.runX07(args[1:])
+	case "examples":
+		return e.runExamples(args[1:])
+	case "corpus":
+		return e.runCorpus(args[1:])
 	case "version", "-v", "--version":
 		info, ok := debug.ReadBuildInfo()
 		fmt.Fprintln(e.stdout, formatVersion(info, ok, e.goVersion))
@@ -320,5 +328,9 @@ func (e *env) usage() {
   rig bench      [-dir=.] [-in=file|-] [-pkgs=...] [-timeout=60s] [-sort=ns|bytes|allocs] [-save=file] [-baseline=file] [-max-regress=0]
   rig fuzz       [-dir=.] [-time=5s] [-timeout=25s] [-failfast=true] [-list]
   rig all        [-dir=.] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|md|log|json] [-fail-on-warn]
+  rig x06        [-dir=.]
+  rig x07        [-dir=.]
+  rig examples   [-dir=.]
+  rig corpus     [-dir=.] [-cache=.cache/corpus] [-work=.cache/exert/tmp/corpus] [-refresh] [-keep] [all|petstore|stripe|github|openai|telegram]
   rig version`)
 }

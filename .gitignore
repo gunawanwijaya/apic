@@ -1,14 +1,5 @@
-# Compiled binaries
-/bin/
-/apic
+/.cache/
 
-# Scratch specs & generated test outputs (never tracked in compiler repo)
-/tmp/
-/out/
+# Generated test outputs (never tracked in compiler repo)
 *_gen.*
 *_gen_test.go
-
-# OS / Editor
-.DS_Store
-
-.apic-cache/

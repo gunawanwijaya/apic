@@ -245,7 +245,7 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 		t.Fatalf("expected remote disabled error, got %v", err)
 	}
 
-	cacheDir := filepath.Join(t.TempDir(), ".apic-cache", "refs")
+	cacheDir := filepath.Join(t.TempDir(), ".cache", "refs")
 	opts := openapi.UpgradeOptions{RemoteFetcher: fetcher, CacheDir: cacheDir}
 	doc, err := openapi.ParseStrict32([]byte(remoteSpec), opts)
 	if err != nil {

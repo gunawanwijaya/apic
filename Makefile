@@ -1,40 +1,61 @@
-.PHONY: doctor hooks pre-commit pre-release build vet test cover bench fuzz stats examples smoke-corpus clean
+.DEFAULT_GOAL := check
+.PHONY: validate check pre-commit pre-release build test cov bench fuzz stats examples corpus doctor hooks clean purge
 
-EXAMPLE_DIRS := examples/rest-openapi
+SHELL       := /usr/bin/env bash
+.SHELLFLAGS := -eu -o pipefail -c
+TOOL        := .cache/exert/bin/tool
+APIC_BIN    := .cache/exert/bin/apic
+TOOL_SRCS   := $(wildcard internal/exert/*.go)
+EXERT       := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/release/exert ] && echo ../exert/target/release/exert) || echo .cache/exert/bin/exert)
 
-doctor:
-	go run ./cmd/rig doctor
+.cache/exert/bin/tool: $(TOOL_SRCS)
+	@mkdir -p .cache/exert/bin
+	@go build -o .cache/exert/bin/tool ./internal/exert
 
-hooks:
-	go run ./cmd/rig hooks -install
+validate:
+	@$(EXERT) -n
+
+check:
+	@$(EXERT) -j 0 -s dev -e fast_verify
 
 pre-commit:
-	go run ./cmd/rig check -all
+	@$(EXERT) -j 0 -s dev -e pre_commit
 
-pre-release: pre-commit test cover examples smoke-corpus
+pre-release: pre-commit cov examples corpus
 
-cover: vet
-	go run ./cmd/rig cover -by=file -pkgs="./cmd/apic/... ./cmd/rig/... ./internal/..." -warn-cover=80 -min-total=85 -fail-on-warn
+test:
+	@$(EXERT) x04.unit_race
 
-bench:
-	go run ./cmd/rig bench -sort=ns
-
-fuzz:
-	go run ./cmd/rig fuzz -time=5s
-
-stats:
-	go run ./cmd/rig all -pkgs="./cmd/apic/... ./cmd/rig/... ./internal/..." -warn-loc=450 -warn-cover=80
-
-build:
-	mkdir -p bin
-	go build -trimpath -o bin/apic ./cmd/apic
-	go build -trimpath -o bin/hew ./cmd/hew
-	go build -trimpath -o bin/rig ./cmd/rig
-
-vet:
-	go vet ./...
-
-test: vet
-	go test -race -count=1 -shuffle=on ./...
+cov:
+	@$(EXERT) x04.cov
 
 examples:
+	@$(EXERT) x04.examples
+
+fuzz:
+	@$(EXERT) x04.fuzz
+
+corpus:
+	@$(EXERT) x04.corpus
+
+build:
+	@mkdir -p .cache/exert/bin
+	@go build -trimpath -o .cache/exert/bin/apic ./cmd/apic
+
+doctor: $(TOOL)
+	@$(TOOL) doctor
+
+hooks: $(TOOL)
+	@$(TOOL) hooks -install
+
+bench: $(TOOL)
+	@$(TOOL) bench -sort=ns
+
+stats: $(TOOL)
+	@$(TOOL) all -pkgs="./cmd/apic/... ./internal/..." -warn-loc=450 -warn-cover=80
+
+clean:
+	@rm -rf .cache/exert
+
+purge:
+	@rm -rf .cache

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Executable remote $ref fetcher template for `apic convert -remote-tool ./examples/ref.sh`.
+# Executable remote $ref fetcher template for `apic convert -remote-tool ./examples/remote-ref/ref.sh`.
 #
 # apic never imports net/http or reads secrets directly; it invokes this script with
 # the resolved external $ref URL as $1 and expects the raw JSON/YAML document on stdout.
 #
 # Usage:
-#   chmod +x examples/ref.sh
-#   BEARER_TOKEN=... apic convert -to openapi@3.2 -in spec.yaml -out bundled.yaml -remote-tool ./examples/ref.sh
-#   BASIC_AUTH="user:pass" apic convert -to openapi@3.2 -in spec.yaml -remote-tool ./examples/ref.sh
+#   chmod +x examples/remote-ref/ref.sh
+#   BEARER_TOKEN=... apic convert -to openapi@3.2 -in spec.yaml -out bundled.yaml -remote-tool ./examples/remote-ref/ref.sh
+#   BASIC_AUTH="user:pass" apic convert -to openapi@3.2 -in spec.yaml -remote-tool ./examples/remote-ref/ref.sh
 #
 # Tip: swap `curl` for `hurl`, `gh api`, or a Vault/OIDC wrapper as needed.
 

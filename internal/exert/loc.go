@@ -148,7 +148,7 @@ func (e *env) runLOC(args []string) int {
 
 func collectLOC(root string, includeTests bool) ([]locRow, error) {
 	skipDirs := map[string]bool{
-		".git": true, "bin": true, "tmp": true, "vendor": true,
+		".git": true, ".cache": true, "vendor": true,
 		"testdata": true, "node_modules": true, "scripts": true, "examples": true,
 	}
 	var rows []locRow
