@@ -1,0 +1,14 @@
+{
+  "name": "apic-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "biome check --error-on-warnings .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test tests/unit.test.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "typescript": "^5.8.0"
+  }
+}

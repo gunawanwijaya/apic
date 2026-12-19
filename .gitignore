@@ -3,3 +3,6 @@
 # Generated test outputs (never tracked in compiler repo)
 *_gen.*
 *_gen_test.go
+
+# Web devDependencies
+web/node_modules/
