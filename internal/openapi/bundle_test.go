@@ -4,147 +4,100 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/gunawanwijaya/apic/internal/openapi"
 )
 
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", path, err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
+func mapResolver(files map[string]string, calls *int) openapi.Resolver {
+	return func(_ context.Context, target string) ([]byte, error) {
+		if calls != nil {
+			*calls++
+		}
+		body, ok := files[target]
+		if !ok {
+			return nil, fmt.Errorf("not found: %s", target)
+		}
+		return []byte(body), nil
 	}
 }
 
-func TestMultiFileMixedYAMLJSONBundleAndCycles(t *testing.T) {
-	dir := t.TempDir()
-
+func TestBundleMultiFileYAMLAndJSON(t *testing.T) {
 	rootYAML := strings.Join([]string{
 		"openapi: 3.0.3",
 		"info:",
-		"  title: MultiFile Store",
+		"  title: Modular API",
 		"  version: '1.0.0'",
 		"paths:",
 		"  /users/{id}:",
 		"    \x24ref: './paths/users.yaml'",
 		"components:",
 		"  schemas:",
-		"    Account:",
-		"      \x24ref: './schemas/account.yaml'",
-		"    NodeA:",
-		"      \x24ref: './schemas/node_a.yaml'",
+		"    LocalMeta:",
+		"      type: object",
+		"      properties:",
+		"        note:",
+		"          \x24ref: './schemas/node_a.yaml'",
 	}, "\n")
 
-	usersPathYAML := strings.Join([]string{
-		"parameters:",
-		"  - \x24ref: '../common/params.yaml#/UserID'",
-		"get:",
-		"  operationId: getUser",
-		"  responses:",
-		"    200:",
-		"      description: User found",
-		"      content:",
-		"        application/json:",
-		"          schema:",
-		"            \x24ref: '../schemas/account.yaml'",
-		"    404:",
-		"      \x24ref: '../common/errors.json#/responses/NotFound'",
-	}, "\n")
+	files := map[string]string{
+		"paths/users.yaml": strings.Join([]string{
+			"parameters:",
+			"  - \x24ref: '../common/params.yaml#/UserID'",
+			"get:",
+			"  operationId: getUser",
+			"  responses:",
+			"    200:",
+			"      description: ok",
+			"      content:",
+			"        application/json:",
+			"          schema:",
+			"            \x24ref: '../schemas/account.yaml#/Account'",
+			"    404:",
+			"      description: missing",
+			"      content:",
+			"        application/json:",
+			"          schema:",
+			"            \x24ref: '../common/errors.json#/ErrBody'",
+		}, "\n"),
+		"common/params.yaml": strings.Join([]string{
+			"UserID:",
+			"  name: id",
+			"  in: path",
+			"  required: true",
+			"  schema:",
+			"    type: string",
+		}, "\n"),
+		"common/errors.json": `{"ErrBody":{"type":"object","required":["code"],"properties":{"code":{"type":"string"}}}}`,
+		"schemas/account.yaml": strings.Join([]string{
+			"Account:",
+			"  type: object",
+			"  required: [id]",
+			"  properties:",
+			"    id:",
+			"      type: string",
+			"    nick:",
+			"      type: string",
+			"      nullable: true",
+			"    node:",
+			"      \x24ref: './node_a.yaml'",
+		}, "\n"),
+		"schemas/node_a.yaml": strings.Join([]string{
+			"type: object",
+			"properties:",
+			"  next:",
+			"    \x24ref: './node_b.yaml'",
+		}, "\n"),
+		"schemas/node_b.yaml": strings.Join([]string{
+			"type: object",
+			"properties:",
+			"  back:",
+			"    \x24ref: './node_a.yaml'",
+		}, "\n"),
+	}
 
-	paramsYAML := strings.Join([]string{
-		"UserID:",
-		"  name: id",
-		"  in: path",
-		"  required: true",
-		"  schema:",
-		"    type: string",
-		"    format: uuid",
-	}, "\n")
-
-	accountYAML := strings.Join([]string{
-		"type: object",
-		"required: [id, address, root]",
-		"properties:",
-		"  id:",
-		"    type: string",
-		"  nick:",
-		"    type: string",
-		"    nullable: true",
-		"  address:",
-		"    \x24ref: '../common/errors.json#/schemas/Address'",
-		"  root:",
-		"    \x24ref: './node_a.yaml'",
-	}, "\n")
-
-	nodeAYAML := strings.Join([]string{
-		"type: object",
-		"required: [name]",
-		"properties:",
-		"  name:",
-		"    type: string",
-		"  next:",
-		"    \x24ref: './node_b.yaml'",
-	}, "\n")
-
-	nodeBYAML := strings.Join([]string{
-		"type: object",
-		"properties:",
-		"  back:",
-		"    \x24ref: './node_a.yaml'",
-		"  meta:",
-		"    \x24ref: '#/localMeta'",
-		"localMeta:",
-		"  type: object",
-		"  properties:",
-		"    tag:",
-		"      type: string",
-	}, "\n")
-
-	errorsJSON := strings.ReplaceAll(`{
-  "schemas": {
-    "Address": {
-      "type": "object",
-      "required": ["city"],
-      "properties": {
-        "city": { "type": "string" }
-      }
-    },
-    "ErrBody": {
-      "type": "object",
-      "required": ["message"],
-      "properties": {
-        "message": { "type": "string" }
-      }
-    }
-  },
-  "responses": {
-    "NotFound": {
-      "description": "Not found",
-      "content": {
-        "application/json": {
-          "schema": { "REF_KEY": "#/schemas/ErrBody" }
-        }
-      }
-    }
-  }
-}`, "REF_KEY", "\x24ref")
-
-	writeFile(t, filepath.Join(dir, "openapi.yaml"), rootYAML)
-	writeFile(t, filepath.Join(dir, "paths", "users.yaml"), usersPathYAML)
-	writeFile(t, filepath.Join(dir, "common", "params.yaml"), paramsYAML)
-	writeFile(t, filepath.Join(dir, "common", "errors.json"), errorsJSON)
-	writeFile(t, filepath.Join(dir, "schemas", "account.yaml"), accountYAML)
-	writeFile(t, filepath.Join(dir, "schemas", "node_a.yaml"), nodeAYAML)
-	writeFile(t, filepath.Join(dir, "schemas", "node_b.yaml"), nodeBYAML)
-
-	opts := openapi.UpgradeOptions{BaseDir: dir}
+	opts := openapi.UpgradeOptions{Resolver: mapResolver(files, nil)}
 	doc, err := openapi.ParseAndUpgrade([]byte(rootYAML), opts)
 	if err != nil {
 		t.Fatalf("ParseAndUpgrade multi-file: %v", err)
@@ -193,8 +146,7 @@ func TestMultiFileMixedYAMLJSONBundleAndCycles(t *testing.T) {
 	}
 }
 
-func TestBundleSwagger2YAMLShard(t *testing.T) {
-	dir := t.TempDir()
+func TestBundleSwagger2AndBaseRefDiamond(t *testing.T) {
 	root := strings.Join([]string{
 		"swagger: '2.0'",
 		"info:",
@@ -212,81 +164,63 @@ func TestBundleSwagger2YAMLShard(t *testing.T) {
 		"            items:",
 		"              \x24ref: './pet.yaml'",
 	}, "\n")
-	pet := "type: object\nrequired: [name]\nproperties:\n  name:\n    type: string\n"
-	writeFile(t, filepath.Join(dir, "pet.yaml"), pet)
-
-	doc, err := openapi.ParseAndUpgrade([]byte(root), openapi.UpgradeOptions{BaseDir: dir})
-	if err != nil {
-		t.Fatalf("ParseAndUpgrade Swagger 2 YAML shard: %v", err)
+	files := map[string]string{
+		"v2/pet.yaml":     "type: object\nrequired: [name]\nproperties:\n  name:\n    \x24ref: '../v1/common.yaml#/Name'\n",
+		"v1/common.yaml":  "Name:\n  type: string\n",
+		"/abs/extra.yaml": "type: boolean\n",
 	}
-	if doc.Components.Schemas["Pet"] == nil {
-		t.Fatalf("expected Pet schema hoisted from Swagger 2 external ref")
+	calls := 0
+	doc, err := openapi.ParseAndUpgrade([]byte(root), openapi.UpgradeOptions{
+		BaseRef:  "v2/root.yaml",
+		Resolver: mapResolver(files, &calls),
+	})
+	if err != nil {
+		t.Fatalf("ParseAndUpgrade Swagger 2 BaseRef diamond: %v", err)
+	}
+	if doc.Components.Schemas["Pet"] == nil || doc.Components.Schemas["Name"] == nil {
+		t.Fatalf("expected Pet and Name hoisted, got %+v", doc.Components.Schemas)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 unique resolver calls, got %d", calls)
+	}
+
+	absSpec := "openapi: 3.2.1\ninfo: {title: Abs, version: '1'}\ncomponents:\n  schemas:\n    A:\n      \x24ref: '/abs/extra.yaml'\n"
+	if _, err := openapi.ParseStrict32([]byte(absSpec), openapi.UpgradeOptions{Resolver: mapResolver(files, nil)}); err != nil {
+		t.Fatalf("absolute ref delegated to resolver failed: %v", err)
 	}
 }
 
-func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
+func TestBundleURLResolverStrict32AndErrors(t *testing.T) {
 	remoteFixtures := map[string]string{
 		"https://specs.example.test/schemas/item.yaml":    "type: object\nproperties:\n  tag:\n    \x24ref: './tag.json#/Tag'\n  num:\n    \x24ref: './99-code.yaml'\n",
 		"https://specs.example.test/schemas/tag.json":     `{"Tag":{"type":"string"}}`,
 		"https://specs.example.test/schemas/99-code.yaml": "type: integer\n",
+		"cycleA.yaml": "\x24ref: './cycleB.yaml'\n",
+		"cycleB.yaml": "\x24ref: './cycleA.yaml'\n",
+		"arr.json":    `[{"ok":true}]`,
+		"bad.yaml":    "foo: \"unterminated\n",
+		"punct.json":  `{"---":{"type":"string"}}`,
+		"inside.yaml": "type: object\nproperties:\n  ok:\n    type: boolean\n",
 	}
 	calls := 0
-	fetcher := func(_ context.Context, rawURL string) ([]byte, error) {
-		calls++
-		if body, ok := remoteFixtures[rawURL]; ok {
-			return []byte(body), nil
-		}
-		return nil, fmt.Errorf("not found: %s", rawURL)
-	}
+	res := mapResolver(remoteFixtures, &calls)
 
 	remoteSpec := "openapi: 3.2.1\ninfo:\n  title: Remote\n  version: '1.0'\npaths:\n  /i:\n    get:\n      operationId: getI\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://specs.example.test/schemas/item.yaml#/'\n"
 
-	if _, err := openapi.ParseAndUpgrade([]byte(remoteSpec), openapi.UpgradeOptions{}); err == nil || !strings.Contains(err.Error(), "disabled") {
-		t.Fatalf("expected remote disabled error, got %v", err)
+	// Composite schema without resolver must fail closed with explicit guidance
+	if _, err := openapi.ParseAndUpgrade([]byte(remoteSpec), openapi.UpgradeOptions{}); err == nil || !strings.Contains(err.Error(), "requires a resolver") {
+		t.Fatalf("expected missing resolver error, got %v", err)
 	}
 
-	cacheDir := filepath.Join(t.TempDir(), ".cache", "refs")
-	opts := openapi.UpgradeOptions{RemoteFetcher: fetcher, CacheDir: cacheDir}
-	doc, err := openapi.ParseStrict32([]byte(remoteSpec), opts)
+	doc, err := openapi.ParseStrict32([]byte(remoteSpec), openapi.UpgradeOptions{Resolver: res})
 	if err != nil {
-		t.Fatalf("ParseStrict32 remote #1: %v", err)
+		t.Fatalf("ParseStrict32 remote: %v", err)
 	}
 	if doc.Components.Schemas["Item"] == nil || doc.Components.Schemas["Tag"] == nil || doc.Components.Schemas["Schema99Code"] == nil {
 		t.Fatalf("expected Item, Tag, and Schema99Code hoisted, got %+v", doc.Components.Schemas)
 	}
 	if calls != 3 {
-		t.Fatalf("expected 3 remote fetches on cold cache, got %d", calls)
-	}
-
-	entries, err := os.ReadDir(cacheDir)
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("expected 3 cache entries, got %d (err=%v)", len(entries), err)
-	}
-	for _, ent := range entries {
-		if strings.HasSuffix(ent.Name(), ".tmp") {
-			t.Fatalf("unexpected leftover temp file in cacheDir: %s", ent.Name())
-		}
-		if runtime.GOOS != "windows" {
-			info, statErr := ent.Info()
-			if statErr != nil || info.Mode().Perm() != 0o600 {
-				t.Fatalf("cache file %s perm = %v (err=%v), want 0600", ent.Name(), info.Mode().Perm(), statErr)
-			}
-		}
-	}
-
-	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
-		t.Fatalf("ParseStrict32 remote #2 (cached): %v", err)
-	}
-	if calls != 3 {
-		t.Fatalf("expected 0 additional fetches on warm cache, got %d total", calls)
-	}
-
-	opts.RefreshCache = true
-	if _, err := openapi.ParseStrict32([]byte(remoteSpec), opts); err != nil {
-		t.Fatalf("ParseStrict32 remote #3 (refresh): %v", err)
-	}
-	if calls != 6 {
-		t.Fatalf("expected 6 total fetches after RefreshCache, got %d", calls)
+		t.Fatalf("expected 3 resolver calls, got %d", calls)
 	}
 
 	for _, bad := range []string{
@@ -300,32 +234,23 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 		}
 	}
 
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "cycleA.yaml"), "\x24ref: './cycleB.yaml'\n")
-	writeFile(t, filepath.Join(dir, "cycleB.yaml"), "\x24ref: './cycleA.yaml'\n")
-	writeFile(t, filepath.Join(dir, "arr.json"), `[{"ok":true}]`)
-	writeFile(t, filepath.Join(dir, "bad.yaml"), "foo: \"unterminated\n")
-
 	errCases := []struct {
 		name    string
 		spec    string
 		opts    openapi.UpgradeOptions
 		wantErr string
 	}{
-		{"missing-basedir", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{}, "requires BaseDir"},
-		{"missing-local-file", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './nope.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "read external"},
-		{"malformed-yaml", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './bad.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "parse external"},
-		{"circular-pathitem", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './cycleA.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "circular external"},
-		{"bad-pointer-syntax", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#bad'\n", openapi.UpgradeOptions{BaseDir: dir}, "invalid JSON pointer"},
-		{"bad-pointer-index", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/99'\n", openapi.UpgradeOptions{BaseDir: dir}, "out of range"},
-		{"pointer-not-found", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/missing'\n", openapi.UpgradeOptions{BaseDir: dir}, "not found"},
-		{"pointer-non-container", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/ok/deep'\n", openapi.UpgradeOptions{BaseDir: dir}, "non-container"},
-		{"bad-scheme", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'ftp://example.com/a.yaml'\n", openapi.UpgradeOptions{BaseDir: dir}, "unsupported URI scheme"},
-		{"fetcher-error", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'https://specs.example.test/missing.yaml'\n", openapi.UpgradeOptions{RemoteFetcher: fetcher}, "not found"},
-		{"remote-relative-disabled", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml"}, "disabled"},
-		{"remote-bad-base-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{BaseURL: "://bad", RemoteFetcher: fetcher}, "invalid base URL"},
-		{"remote-bad-rel-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: '%zz'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml", RemoteFetcher: fetcher}, "invalid relative"},
-		{"remote-bad-resolved-scheme", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'mailto:ops@example.com'\n", openapi.UpgradeOptions{BaseURL: "https://specs.example.test/openapi.yaml", RemoteFetcher: fetcher}, "unsupported resolved scheme"},
+		{"missing-resolver-local", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{}, "requires a resolver"},
+		{"missing-target", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './nope.yaml'\n", openapi.UpgradeOptions{Resolver: res}, "not found"},
+		{"malformed-yaml", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './bad.yaml'\n", openapi.UpgradeOptions{Resolver: res}, "parse external"},
+		{"circular-pathitem", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './cycleA.yaml'\n", openapi.UpgradeOptions{Resolver: res}, "circular external"},
+		{"bad-pointer-syntax", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#bad'\n", openapi.UpgradeOptions{Resolver: res}, "invalid JSON pointer"},
+		{"bad-pointer-index", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/99'\n", openapi.UpgradeOptions{Resolver: res}, "out of range"},
+		{"pointer-not-found", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/missing'\n", openapi.UpgradeOptions{Resolver: res}, "not found"},
+		{"pointer-non-container", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './arr.json#/0/ok/deep'\n", openapi.UpgradeOptions{Resolver: res}, "non-container"},
+		{"bad-uri", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: 'http://[::1'\n", openapi.UpgradeOptions{Resolver: res}, "invalid URI"},
+		{"remote-bad-base-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: './a.yaml'\n", openapi.UpgradeOptions{BaseRef: "://bad", Resolver: res}, "invalid base URL"},
+		{"remote-bad-rel-url", "openapi: 3.2.1\ninfo: {title: X, version: '1'}\npaths:\n  /a:\n    \x24ref: '%zz'\n", openapi.UpgradeOptions{BaseRef: "https://specs.example.test/openapi.yaml", Resolver: res}, "invalid relative"},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,63 +259,25 @@ func TestBundleRemoteFetcherCacheStrict32AndErrors(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestBundleContainmentAndSizeLimits(t *testing.T) {
-	parent := t.TempDir()
-	baseDir := filepath.Join(parent, "workspace")
-	writeFile(t, filepath.Join(parent, "secret.yaml"), "type: string\n")
-	writeFile(t, filepath.Join(baseDir, "inside.yaml"), "type: object\nproperties:\n  ok:\n    type: boolean\n---\ntype: string\n")
-	writeFile(t, filepath.Join(baseDir, "punct.json"), `{"---":{"type":"string"}}`)
-
-	hugePath := filepath.Join(baseDir, "huge.yaml")
-	writeFile(t, hugePath, "type: string\n")
-	if err := os.Truncate(hugePath, (32<<20)+1); err != nil {
-		t.Fatalf("truncate huge.yaml: %v", err)
-	}
 
 	makeSpec := func(ref string) []byte {
 		return []byte("openapi: 3.2.1\ninfo: {title: T, version: '1'}\ncomponents:\n  schemas:\n    Inside:\n      type: string\n    S:\n      type: object\n      properties:\n        x:\n          \x24ref: '" + ref + "'\n")
 	}
 
-	for _, badRef := range []string{"../secret.yaml", "./sub/../../secret.yaml", "/etc/passwd"} {
-		if _, err := openapi.ParseAndUpgrade(makeSpec(badRef), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "escapes BaseDir") {
-			t.Fatalf("ref %q: got err=%v, want escapes BaseDir", badRef, err)
-		}
-	}
-
-	if _, err := openapi.ParseAndUpgrade(makeSpec("./huge.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
-		t.Fatalf("huge local ref: got err=%v, want exceeds max size", err)
-	}
-
-	hugeFetcher := func(_ context.Context, _ string) ([]byte, error) {
+	hugeRes := func(_ context.Context, _ string) ([]byte, error) {
 		return make([]byte, (32<<20)+1), nil
 	}
-	if _, err := openapi.ParseAndUpgrade(makeSpec("https://specs.example.test/huge.yaml"), openapi.UpgradeOptions{RemoteFetcher: hugeFetcher}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
-		t.Fatalf("huge remote ref: got err=%v, want exceeds max size", err)
+	if _, err := openapi.ParseAndUpgrade(makeSpec("./huge.yaml"), openapi.UpgradeOptions{Resolver: hugeRes}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
+		t.Fatalf("huge ref: got err=%v, want exceeds max size", err)
 	}
 
-	doc, err := openapi.ParseAndUpgrade(makeSpec("./punct.json#/---"), openapi.UpgradeOptions{BaseDir: baseDir})
+	doc, err = openapi.ParseAndUpgrade(makeSpec("./punct.json#/---"), openapi.UpgradeOptions{Resolver: res})
 	if err != nil || doc.Components.Schemas["ExternalSchema"] == nil {
 		t.Fatalf("expected ExternalSchema fallback, got %+v err=%v", doc, err)
 	}
 
-	writeFile(t, filepath.Join(baseDir, "inside.yaml"), "type: object\nproperties:\n  ok:\n    type: boolean\n")
-	doc, err = openapi.ParseAndUpgrade(makeSpec("./inside.yaml"), openapi.UpgradeOptions{BaseDir: baseDir})
+	doc, err = openapi.ParseAndUpgrade(makeSpec("./inside.yaml"), openapi.UpgradeOptions{Resolver: res})
 	if err != nil || doc.Components.Schemas["Inside2"] == nil {
 		t.Fatalf("expected collision-resolved Inside2, got %+v err=%v", doc, err)
-	}
-
-	aliasLink := filepath.Join(baseDir, "alias.yaml")
-	if err := os.Symlink(filepath.Join(baseDir, "inside.yaml"), aliasLink); err == nil {
-		if _, err := openapi.ParseAndUpgrade(makeSpec("./alias.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err != nil {
-			t.Fatalf("internal symlink failed: %v", err)
-		}
-		escapeLink := filepath.Join(baseDir, "escape.yaml")
-		if err := os.Symlink(filepath.Join(parent, "secret.yaml"), escapeLink); err == nil {
-			if _, err := openapi.ParseAndUpgrade(makeSpec("./escape.yaml"), openapi.UpgradeOptions{BaseDir: baseDir}); err == nil || !strings.Contains(err.Error(), "escapes BaseDir") {
-				t.Fatalf("escaping symlink: got err=%v, want escapes BaseDir", err)
-			}
-		}
 	}
 }

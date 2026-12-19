@@ -10,22 +10,18 @@ import (
 	"github.com/gunawanwijaya/apic/internal/yaml"
 )
 
+// Resolver loads external $ref or import targets (local paths, relative paths, or URLs)
+// without embedding filesystem, caching, or network I/O inside the compiler core.
+type Resolver func(ctx context.Context, target string) ([]byte, error)
+
 // UpgradeOptions configures target OpenAPI dialect emission and external $ref bundling.
 type UpgradeOptions struct {
 	// Target controls the output OpenAPI version ("", "3.2", "3.2.1" -> "3.2.1"; "3.1", "3.1.0", "3.1.1" -> "3.1.1").
 	Target string
-	// BaseDir is the directory used to resolve relative local external $ref files.
-	BaseDir string
-	// BaseURL is an optional base URL used to resolve relative external $ref links when loaded remotely.
-	BaseURL string
-	// RemoteFetcher resolves http:// and https:// external $ref documents when non-nil.
-	RemoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
-	// LocalFetcher resolves relative virtual external $ref paths without OS filesystem access when non-nil.
-	LocalFetcher func(relPath string) ([]byte, error)
-	// CacheDir optionally caches fetched remote $ref bodies by URL SHA-256 on disk.
-	CacheDir string
-	// RefreshCache bypasses cached remote $ref bodies and overwrites them on fetch.
-	RefreshCache bool
+	// BaseRef is an optional logical root identifier (path or URL) used to resolve relative external $ref links.
+	BaseRef string
+	// Resolver loads all external $ref targets. Composite schemas fail closed when nil.
+	Resolver Resolver
 }
 
 // ParseStrict32 validates that raw is already an OpenAPI 3.2.x specification, bundles any

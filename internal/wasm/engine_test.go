@@ -79,7 +79,6 @@ paths:
 		t.Fatalf("expected 3.2.1, got %v", spec["openapi"])
 	}
 
-	// Target 3.1 clamp + method filter
 	incWebhooks := false
 	data, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
 		Input:           swagger2,
@@ -96,7 +95,6 @@ paths:
 		t.Fatalf("expected only /pets after filter, got %v", paths)
 	}
 
-	// Filter error on unknown operationId
 	_, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
 		Input:  swagger2,
 		Filter: []string{"doesNotExist"},
@@ -105,7 +103,6 @@ paths:
 		t.Fatalf("expected E_FILTER_FAILED, got %v", errs)
 	}
 
-	// Input validation errors
 	for _, raw := range [][]byte{[]byte("{"), mustJSON(t, NormalizeRequest{}), mustJSON(t, NormalizeRequest{Input: ":\n  - [\n"})} {
 		_, errs = decodeEnv(t, e.Call(OpNormalize, raw))
 		if len(errs) != 1 {
@@ -114,10 +111,10 @@ paths:
 	}
 }
 
-func TestNormalizeVirtualFilesAndRemoteNeedResume(t *testing.T) {
+func TestNormalizePreloadAndUnifiedNeedResume(t *testing.T) {
 	e := NewEngine("0.7.2")
 
-	// Virtual multi-file bundle
+	// Preloaded local + URL files succeed in 1 call
 	vSpec := `openapi: 3.0.3
 info:
   title: Multi
@@ -138,11 +135,30 @@ paths:
 		Input: vSpec,
 		Files: map[string]string{
 			"./defs/item.yaml": "type: object\nproperties:\n  id:\n    type: string\n",
-			"../ignored.yaml":  "type: string\n",
+			"https://pre.test": "type: string\n",
 		},
 	})))
 	if len(errs) != 0 || data["status"] != "done" || data["source_format"] != "openapi@3.0" {
-		t.Fatalf("virtual normalize failed: data=%v errs=%v", data, errs)
+		t.Fatalf("preloaded normalize failed: data=%v errs=%v", data, errs)
+	}
+
+	// Missing local relative $ref yields unified status=need with refs
+	data, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input: vSpec,
+	})))
+	if len(errs) != 0 || data["status"] != "need" {
+		t.Fatalf("expected need for unpreloaded local ref, got data=%v errs=%v", data, errs)
+	}
+	refs := data["refs"].([]any)
+	if len(refs) != 1 || refs[0] != "defs/item.yaml" {
+		t.Fatalf("unexpected local need refs: %v", refs)
+	}
+	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session:  data["session"].(string),
+		Resolved: map[string]string{"defs/item.yaml": "type: string\n"},
+	})))
+	if len(errs) != 0 || data["status"] != "done" {
+		t.Fatalf("expected done after local resume, got data=%v errs=%v", data, errs)
 	}
 
 	// Transitive 2-hop remote $ref coroutine: root -> a.yaml -> b.yaml
@@ -169,30 +185,28 @@ paths:
 		t.Fatalf("expected need status, got data=%v errs=%v", data, errs)
 	}
 	sessID := data["session"].(string)
-	urls := data["urls"].([]any)
-	if len(urls) != 1 || urls[0] != "https://example.test/a.yaml" {
-		t.Fatalf("unexpected first need urls: %v", urls)
+	refs = data["refs"].([]any)
+	if len(refs) != 1 || refs[0] != "https://example.test/a.yaml" {
+		t.Fatalf("unexpected first need refs: %v", refs)
 	}
 
-	// Hop 1 -> needs relative b.yaml resolved against a.yaml
 	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
 		Session: sessID,
-		Fetched: map[string]string{
+		Resolved: map[string]string{
 			"https://example.test/a.yaml": "type: object\nproperties:\n  sub:\n    $ref: ./b.yaml\n",
 		},
 	})))
 	if len(errs) != 0 || data["status"] != "need" {
 		t.Fatalf("expected second need status, got data=%v errs=%v", data, errs)
 	}
-	urls = data["urls"].([]any)
-	if len(urls) != 1 || urls[0] != "https://example.test/b.yaml" {
-		t.Fatalf("unexpected second need urls: %v", urls)
+	refs = data["refs"].([]any)
+	if len(refs) != 1 || refs[0] != "https://example.test/b.yaml" {
+		t.Fatalf("unexpected second need refs: %v", refs)
 	}
 
-	// Hop 2 -> done and session cleaned up
 	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
 		Session: sessID,
-		Fetched: map[string]string{
+		Resolved: map[string]string{
 			"https://example.test/b.yaml": "type: string\n",
 		},
 	})))
@@ -200,13 +214,12 @@ paths:
 		t.Fatalf("expected done after second resume, got data=%v errs=%v", data, errs)
 	}
 
-	// Completed session is removed
 	_, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{Session: sessID})))
 	if len(errs) != 1 || errs[0].Code != "E_SESSION_NOT_FOUND" {
 		t.Fatalf("expected E_SESSION_NOT_FOUND, got %v", errs)
 	}
 
-	// Host fetch failure terminates session cleanly
+	// Host resolver failure terminates session cleanly
 	data, _ = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{Input: remoteRoot})))
 	failSess := data["session"].(string)
 	_, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
@@ -214,7 +227,7 @@ paths:
 		Failed:  map[string]string{"https://example.test/a.yaml": "HTTP 403"},
 	})))
 	if len(errs) != 1 || errs[0].Code != "E_NORMALIZE_FAILED" || !strings.Contains(errs[0].Message, "HTTP 403") {
-		t.Fatalf("expected host fetch error, got %v", errs)
+		t.Fatalf("expected host resolver error, got %v", errs)
 	}
 
 	// Session cap eviction (> maxSessions) and OpClear
@@ -235,7 +248,6 @@ paths:
 		t.Fatalf("expected 0 active sessions after clear all: %v", data)
 	}
 
-	// Bad JSON on resume & clear
 	_, errs = decodeEnv(t, e.Call(OpResume, []byte("{")))
 	if len(errs) != 1 || errs[0].Code != "E_INVALID_INPUT" {
 		t.Fatalf("expected E_INVALID_INPUT on resume, got %v", errs)
@@ -277,13 +289,11 @@ paths:
 		t.Fatalf("expected breaking diff, got data=%v errs=%v", data, errs)
 	}
 
-	// Identical diff -> 0 breaking
 	data, errs = decodeEnv(t, e.Call(OpDiff, mustJSON(t, DiffRequest{Base: base, Head: base})))
 	if len(errs) != 0 || data["has_breaking"] != false || data["breaking_count"].(float64) != 0 {
 		t.Fatalf("expected clean diff, got data=%v errs=%v", data, errs)
 	}
 
-	// Error paths
 	for _, raw := range [][]byte{
 		[]byte("{"),
 		mustJSON(t, DiffRequest{Base: "", Head: head}),

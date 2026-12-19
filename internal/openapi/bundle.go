@@ -1,9 +1,8 @@
 package openapi
 
 import (
-	"context"
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 )
 
@@ -14,16 +13,13 @@ const (
 )
 
 type refBundler struct {
-	root          map[string]any
-	isSwagger2    bool
-	remoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
-	localFetcher  func(relPath string) ([]byte, error)
-	cacheDir      string
-	refreshCache  bool
-	docs          map[string]any
-	hoisted       map[string]string
-	usedNames     map[string]bool
-	rootLoc       docLocation
+	root       map[string]any
+	isSwagger2 bool
+	resolver   Resolver
+	docs       map[string]any
+	hoisted    map[string]string
+	usedNames  map[string]bool
+	rootLoc    docLocation
 }
 
 func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
@@ -32,30 +28,23 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 	}
 
 	b := &refBundler{
-		root:          root,
-		isSwagger2:    strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
-		remoteFetcher: opts.RemoteFetcher,
-		localFetcher:  opts.LocalFetcher,
-		cacheDir:      strings.TrimSpace(opts.CacheDir),
-		refreshCache:  opts.RefreshCache,
-		docs:          make(map[string]any),
-		hoisted:       make(map[string]string),
-		usedNames:     make(map[string]bool),
+		root:       root,
+		isSwagger2: strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
+		resolver:   opts.Resolver,
+		docs:       make(map[string]any),
+		hoisted:    make(map[string]string),
+		usedNames:  make(map[string]bool),
 	}
 
-	if opts.BaseURL != "" {
-		b.rootLoc = docLocation{isRemote: true, uri: opts.BaseURL}
-	} else if opts.LocalFetcher != nil {
+	baseRef := strings.TrimSpace(opts.BaseRef)
+	switch {
+	case strings.Contains(baseRef, "://"):
+		b.rootLoc = docLocation{isURL: true, target: baseRef}
+	case baseRef != "":
+		cleaned := path.Clean(strings.ReplaceAll(baseRef, "\\", "/"))
+		b.rootLoc = docLocation{target: cleaned, dir: path.Dir(cleaned)}
+	default:
 		b.rootLoc = docLocation{dir: "."}
-	} else if opts.BaseDir != "" {
-		absDir, err := filepath.Abs(filepath.Clean(opts.BaseDir))
-		if err != nil {
-			return fmt.Errorf("resolve base dir %q: %w", opts.BaseDir, err)
-		}
-		if realDir, evalErr := filepath.EvalSymlinks(absDir); evalErr == nil {
-			absDir = realDir
-		}
-		b.rootLoc = docLocation{dir: absDir}
 	}
 
 	b.seedExistingSchemaNames()

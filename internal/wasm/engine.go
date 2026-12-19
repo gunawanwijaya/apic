@@ -28,7 +28,7 @@ const (
 	OpClear      uint32 = 4
 )
 
-var errNeedRemote = errors.New("need remote resource")
+var errNeedRef = errors.New("need external resource")
 
 // ABIError matches the cross-repo ABI v2 structured error object.
 type ABIError struct {
@@ -56,7 +56,7 @@ type versionData struct {
 type NormalizeRequest struct {
 	Input           string            `json:"input"`
 	Target          string            `json:"target,omitempty"`
-	BaseURL         string            `json:"base_url,omitempty"`
+	BaseRef         string            `json:"base_ref,omitempty"`
 	Files           map[string]string `json:"files,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
 	IncludeWebhooks *bool             `json:"include_webhooks,omitempty"`
@@ -64,15 +64,15 @@ type NormalizeRequest struct {
 
 // ResumeRequest is the JSON payload for OpResume.
 type ResumeRequest struct {
-	Session string            `json:"session"`
-	Fetched map[string]string `json:"fetched,omitempty"`
-	Failed  map[string]string `json:"failed,omitempty"`
+	Session  string            `json:"session"`
+	Resolved map[string]string `json:"resolved,omitempty"`
+	Failed   map[string]string `json:"failed,omitempty"`
 }
 
 type normalizeData struct {
 	Status       string          `json:"status"`
 	Session      string          `json:"session,omitempty"`
-	URLs         []string        `json:"urls,omitempty"`
+	Refs         []string        `json:"refs,omitempty"`
 	SourceFormat string          `json:"source_format,omitempty"`
 	Target       string          `json:"target,omitempty"`
 	Spec         json.RawMessage `json:"spec,omitempty"`
@@ -109,11 +109,10 @@ type normSession struct {
 	rootJSON        []byte
 	sourceFormat    string
 	target          string
-	baseURL         string
-	files           map[string][]byte
+	baseRef         string
 	filter          []string
 	includeWebhooks bool
-	fetched         map[string][]byte
+	resolved        map[string][]byte
 	failed          map[string]string
 	rounds          int
 }
@@ -195,11 +194,10 @@ func (e *Engine) handleNormalize(input []byte) []byte {
 		rootJSON:        rootJSON,
 		sourceFormat:    srcFmt,
 		target:          strings.TrimSpace(req.Target),
-		baseURL:         strings.TrimSpace(req.BaseURL),
-		files:           normalizeVirtualFiles(req.Files),
+		baseRef:         strings.TrimSpace(req.BaseRef),
 		filter:          append([]string(nil), req.Filter...),
 		includeWebhooks: includeWebhooks,
-		fetched:         make(map[string][]byte),
+		resolved:        normalizePreloadMap(req.Files),
 		failed:          make(map[string]string),
 	}
 	return e.runSession(sess)
@@ -216,17 +214,17 @@ func (e *Engine) handleResume(input []byte) []byte {
 		return ErrorEnvelope("E_SESSION_NOT_FOUND", fmt.Sprintf("unknown session %q", id))
 	}
 
-	for rawURL, body := range req.Fetched {
-		sess.fetched[rawURL] = []byte(body)
-		delete(sess.failed, rawURL)
+	for ref, body := range req.Resolved {
+		sess.resolved[ref] = []byte(body)
+		delete(sess.failed, ref)
 	}
-	for rawURL, reason := range req.Failed {
+	for ref, reason := range req.Failed {
 		if strings.TrimSpace(reason) == "" {
-			reason = "fetch failed"
+			reason = "resolver failed"
 		}
-		sess.failed[rawURL] = reason
+		sess.failed[ref] = reason
 	}
-	if len(sess.fetched)+len(sess.failed) > maxSessionRefs {
+	if len(sess.resolved)+len(sess.failed) > maxSessionRefs {
 		e.deleteSession(id)
 		return ErrorEnvelope("E_TOO_MANY_REFS", fmt.Sprintf("session exceeded %d external refs", maxSessionRefs))
 	}
@@ -234,39 +232,31 @@ func (e *Engine) handleResume(input []byte) []byte {
 }
 
 func (e *Engine) runSession(sess *normSession) []byte {
-	var missingURL string
+	var missingRef string
 	opts := openapi.UpgradeOptions{
 		Target:  sess.target,
-		BaseURL: sess.baseURL,
-		RemoteFetcher: func(_ context.Context, rawURL string) ([]byte, error) {
-			if body, ok := sess.fetched[rawURL]; ok {
+		BaseRef: sess.baseRef,
+		Resolver: func(_ context.Context, target string) ([]byte, error) {
+			if body, ok := sess.resolved[target]; ok {
 				return body, nil
 			}
-			if reason, ok := sess.failed[rawURL]; ok {
+			if reason, ok := sess.failed[target]; ok {
 				return nil, errors.New(reason)
 			}
-			if missingURL == "" {
-				missingURL = rawURL
+			if missingRef == "" {
+				missingRef = target
 			}
-			return nil, errNeedRemote
+			return nil, errNeedRef
 		},
-	}
-	if len(sess.files) > 0 {
-		opts.LocalFetcher = func(relPath string) ([]byte, error) {
-			if body, ok := sess.files[relPath]; ok {
-				return body, nil
-			}
-			return nil, fmt.Errorf("virtual file %q not provided", relPath)
-		}
 	}
 
 	upgraded, err := openapi.UpgradeBytes(sess.rootJSON, opts)
 	if err != nil {
-		if errors.Is(err, errNeedRemote) && missingURL != "" {
+		if errors.Is(err, errNeedRef) && missingRef != "" {
 			sess.rounds++
 			if sess.rounds > maxResumeRounds {
 				e.deleteSession(sess.id)
-				return ErrorEnvelope("E_MAX_ROUNDS", fmt.Sprintf("exceeded %d remote fetch rounds", maxResumeRounds))
+				return ErrorEnvelope("E_MAX_ROUNDS", fmt.Sprintf("exceeded %d resolver rounds", maxResumeRounds))
 			}
 			if sess.id == "" {
 				e.storeSession(sess)
@@ -275,7 +265,7 @@ func (e *Engine) runSession(sess *normSession) []byte {
 				Data: normalizeData{
 					Status:  "need",
 					Session: sess.id,
-					URLs:    []string{missingURL},
+					Refs:    []string{missingRef},
 				},
 			})
 		}
@@ -431,15 +421,20 @@ func detectSourceFormat(jsonBytes []byte) string {
 	}
 }
 
-func normalizeVirtualFiles(in map[string]string) map[string][]byte {
-	if len(in) == 0 {
-		return nil
-	}
+func normalizePreloadMap(in map[string]string) map[string][]byte {
 	out := make(map[string][]byte, len(in))
 	for k, v := range in {
-		cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(k), "\\", "/"))
+		raw := strings.TrimSpace(k)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "://") {
+			out[raw] = []byte(v)
+			continue
+		}
+		cleaned := path.Clean(strings.ReplaceAll(raw, "\\", "/"))
 		cleaned = strings.TrimPrefix(cleaned, "./")
-		if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		if cleaned == "" || cleaned == "." {
 			continue
 		}
 		out[cleaned] = []byte(v)

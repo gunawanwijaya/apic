@@ -28,7 +28,7 @@ import (
 // buildVersion may be overridden at link time via -ldflags "-X main.buildVersion=v0.7.1".
 var buildVersion = ""
 
-const maxRemoteToolOutput = 32 << 20
+const maxResolverOutput = 32 << 20
 
 type usageError struct{ msg string }
 
@@ -83,9 +83,7 @@ func runConvert(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *te
 	to := fs.String("to", "", "Required target protocol@version (e.g. openapi@3.2, openapi@3.1)")
 	in := fs.String("in", "", "Input spec path (omit or '-' for stdin)")
 	out := fs.String("out", "", "Output path (.json, .yaml, .yml; omit or '-' for stdout)")
-	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
-	cacheDir := fs.String("cache-dir", filepath.Join(".cache", "refs"), "Disk cache directory for remote $ref bodies")
-	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
+	resolverCmd := fs.String("resolver", "", "Executable script/binary invoked as '<resolver> <ref>' for all external $ref/import resolution")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			writeUsage(stderr)
@@ -108,12 +106,12 @@ func runConvert(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *te
 	if err != nil {
 		return err
 	}
-	fetcher, err := makeRemoteFetcher(*remoteTool)
+	resolver, err := makeResolver(*resolverCmd)
 	if err != nil {
 		return err
 	}
 
-	raw, baseDir, err := readInput(*in, stdin)
+	raw, err := readInput(*in, stdin)
 	if err != nil {
 		return err
 	}
@@ -123,11 +121,8 @@ func runConvert(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *te
 
 	start := time.Now()
 	upgraded, err := openapi.UpgradeBytes(raw, openapi.UpgradeOptions{
-		Target:        ver,
-		BaseDir:       baseDir,
-		RemoteFetcher: fetcher,
-		CacheDir:      *cacheDir,
-		RefreshCache:  *refresh,
+		Target:   ver,
+		Resolver: resolver,
 	})
 	if err != nil {
 		return fmt.Errorf("convert %s: %w", displayPath(*in, "stdin"), err)
@@ -164,9 +159,7 @@ func runGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *t
 	pkg := fs.String("pkg", "sdk", "Target Go package name")
 	components := fs.String("components", "", "Comma-separated optional layers: client,server,webhook, or none for contract-only (default: client,server,webhook)")
 	methods := fs.String("methods", "", "Optional comma-separated operationIds to generate (tree-shakes unused schemas)")
-	remoteTool := fs.String("remote-tool", "", "Executable script/binary invoked as '<tool> <url>' for remote $ref fetching")
-	cacheDir := fs.String("cache-dir", filepath.Join(".cache", "refs"), "Disk cache directory for remote $ref bodies")
-	refresh := fs.Bool("refresh", false, "Bypass cached remote $ref bodies and re-fetch")
+	resolverCmd := fs.String("resolver", "", "Executable script/binary invoked as '<resolver> <ref>' for all external $ref/import resolution")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			writeUsage(stderr)
@@ -186,22 +179,19 @@ func runGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, ui *t
 	if err != nil {
 		return err
 	}
-	fetcher, err := makeRemoteFetcher(*remoteTool)
+	resolver, err := makeResolver(*resolverCmd)
 	if err != nil {
 		return err
 	}
 
-	raw, baseDir, err := readInput(*in, stdin)
+	raw, err := readInput(*in, stdin)
 	if err != nil {
 		return err
 	}
 
 	start := time.Now()
 	doc, err := openapi.ParseStrict32(raw, openapi.UpgradeOptions{
-		BaseDir:       baseDir,
-		RemoteFetcher: fetcher,
-		CacheDir:      *cacheDir,
-		RefreshCache:  *refresh,
+		Resolver: resolver,
 	})
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", displayPath(*in, "stdin"), err)
@@ -262,33 +252,25 @@ func resolveOutputYAML(outPath, inPath string, raw []byte) (bool, error) {
 	return false, nil
 }
 
-func readInput(path string, stdin io.Reader) (raw []byte, baseDir string, err error) {
+func readInput(path string, stdin io.Reader) ([]byte, error) {
 	if path == "" || path == "-" {
-		raw, err = io.ReadAll(stdin)
+		raw, err := io.ReadAll(stdin)
 		if err != nil {
-			return nil, "", fmt.Errorf("read stdin: %w", err)
+			return nil, fmt.Errorf("read stdin: %w", err)
 		}
-		return raw, "", nil
+		return raw, nil
 	}
 	// Open and stream-read once so process substitution paths like /dev/fd/63 work cleanly.
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer f.Close()
-	raw, err = io.ReadAll(f)
+	raw, err := io.ReadAll(f)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return raw, safeBaseDir(path), nil
-}
-
-func safeBaseDir(path string) string {
-	cleaned := filepath.Clean(path)
-	if strings.HasPrefix(cleaned, "/dev/fd") || strings.HasPrefix(cleaned, "/proc/") {
-		return ""
-	}
-	return filepath.Dir(cleaned)
+	return raw, nil
 }
 
 func writeOutput(outPath string, payload []byte, stdout io.Writer, onDone func()) error {
@@ -313,25 +295,25 @@ func writeOutput(outPath string, payload []byte, stdout io.Writer, onDone func()
 	return nil
 }
 
-func makeRemoteFetcher(tool string) (func(ctx context.Context, rawURL string) ([]byte, error), error) {
+func makeResolver(tool string) (openapi.Resolver, error) {
 	t := strings.TrimSpace(tool)
 	if t == "" {
 		return nil, nil
 	}
 	if strings.EqualFold(t, "builtin") {
-		return nil, fmt.Errorf("-remote-tool builtin is not supported; pass an executable script such as -remote-tool ./examples/remote-ref/ref.sh")
+		return nil, fmt.Errorf("-resolver builtin is not supported; pass an executable script such as -resolver ./examples/resolver/resolve.sh")
 	}
-	return func(ctx context.Context, rawURL string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, t, rawURL)
+	return func(ctx context.Context, target string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, t, target)
 		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &limitedBuffer{buf: &outBuf, limit: maxRemoteToolOutput + 1}
+		cmd.Stdout = &limitedBuffer{buf: &outBuf, limit: maxResolverOutput + 1}
 		cmd.Stderr = &errBuf
 		if err := cmd.Run(); err != nil {
 			msg := strings.TrimSpace(errBuf.String())
 			if msg != "" {
-				return nil, fmt.Errorf("remote tool %q failed for %q: %w (%s)", t, rawURL, err, msg)
+				return nil, fmt.Errorf("resolver %q failed for %q: %w (%s)", t, target, err, msg)
 			}
-			return nil, fmt.Errorf("remote tool %q failed for %q: %w", t, rawURL, err)
+			return nil, fmt.Errorf("resolver %q failed for %q: %w", t, target, err)
 		}
 		return outBuf.Bytes(), nil
 	}, nil
@@ -400,8 +382,8 @@ func formatVersion(info *debug.BuildInfo, ok bool) string {
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
-  apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-remote-tool ./examples/remote-ref/ref.sh] [-cache-dir .cache/refs] [-refresh]
-  apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-remote-tool ./examples/remote-ref/ref.sh]
+  apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-resolver ./examples/resolver/resolve.sh]
+  apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-resolver ./examples/resolver/resolve.sh]
   apic version`)
 }
 

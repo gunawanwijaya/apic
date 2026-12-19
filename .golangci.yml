@@ -33,7 +33,11 @@ linters:
         linters:
           - errcheck
           - gosec
-      - path: ^(cmd|examples/hew|internal/exert)/
+      - path: ^(cmd|examples/hew|examples/resolver|internal/exert)/
         text: "G703:"
+        linters:
+          - gosec
+      - path: ^examples/resolver/
+        text: "G704:"
         linters:
           - gosec

@@ -191,26 +191,38 @@ const vRes = callRaw(OP_NORMALIZE, {
 assert.equal(vRes.data.status, "done");
 assert.equal(vRes.data.spec.openapi, "3.2.1");
 
-// 3. Sans-I/O need/resume 2-hop remote $ref coroutine
+// 3. Unified Sans-I/O need/resume coroutine (local + 2-hop remote $ref)
+const l1 = callRaw(OP_NORMALIZE, {
+  input:
+    "openapi: 3.1.0\ninfo:\n  title: LocalNeed\n  version: 1.0.0\npaths:\n  /l:\n    get:\n      operationId: getL\n      responses:\n        '200':\n          description: ok\n          content:\n            application/json:\n              schema:\n                $ref: ./defs/l.yaml\n",
+});
+assert.equal(l1.data.status, "need");
+assert.deepEqual(l1.data.refs, ["defs/l.yaml"]);
+const l2 = callRaw(OP_RESUME, {
+  session: l1.data.session,
+  resolved: { "defs/l.yaml": "type: string\n" },
+});
+assert.equal(l2.data.status, "done");
+
 const r1 = callRaw(OP_NORMALIZE, {
   input:
     "openapi: 3.1.0\ninfo:\n  title: Remote\n  version: 1.0.0\npaths:\n  /r:\n    get:\n      operationId: getR\n      responses:\n        '200':\n          description: ok\n          content:\n            application/json:\n              schema:\n                $ref: https://example.test/a.yaml\n",
 });
 assert.equal(r1.data.status, "need");
-assert.deepEqual(r1.data.urls, ["https://example.test/a.yaml"]);
+assert.deepEqual(r1.data.refs, ["https://example.test/a.yaml"]);
 
 const r2 = callRaw(OP_RESUME, {
   session: r1.data.session,
-  fetched: {
+  resolved: {
     "https://example.test/a.yaml": "type: object\nproperties:\n  b:\n    $ref: ./b.yaml\n",
   },
 });
 assert.equal(r2.data.status, "need");
-assert.deepEqual(r2.data.urls, ["https://example.test/b.yaml"]);
+assert.deepEqual(r2.data.refs, ["https://example.test/b.yaml"]);
 
 const r3 = callRaw(OP_RESUME, {
   session: r2.data.session,
-  fetched: {
+  resolved: {
     "https://example.test/b.yaml": "type: integer\n",
   },
 });

@@ -2,14 +2,9 @@ package openapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,17 +21,13 @@ const (
 
 type docLocation struct {
 	external bool
-	isRemote bool
-	filePath string // cleaned absolute local file path
-	dir      string // base directory for local relative refs
-	uri      string // normalized remote URL
+	isURL    bool
+	target   string // canonical resolver target (POSIX path or URL)
+	dir      string // POSIX parent dir for relative path resolution
 }
 
 func (l docLocation) key() string {
-	if l.isRemote {
-		return l.uri
-	}
-	return l.filePath
+	return l.target
 }
 
 func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string, error) {
@@ -44,162 +35,42 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 	if target == "" {
 		return curr, ptr, nil
 	}
-	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-		if b.remoteFetcher == nil {
-			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (pass -remote-tool ./ref.sh)", ref)
-		}
-		return docLocation{external: true, isRemote: true, uri: target}, ptr, nil
+	if b.resolver == nil {
+		return docLocation{}, "", fmt.Errorf("composite schema external $ref %q requires a resolver (pass -resolver <cmd>; implicit directory and network access are forbidden)", ref)
 	}
 	if strings.Contains(target, "://") {
-		return docLocation{}, "", fmt.Errorf("unsupported URI scheme in external $ref %q", ref)
+		if _, err := url.Parse(target); err != nil {
+			return docLocation{}, "", fmt.Errorf("invalid URI in external $ref %q: %w", ref, err)
+		}
+		return docLocation{external: true, isURL: true, target: target}, ptr, nil
 	}
-	if curr.isRemote {
-		baseU, err := url.Parse(curr.uri)
+	if curr.isURL {
+		baseU, err := url.Parse(curr.target)
 		if err != nil {
-			return docLocation{}, "", fmt.Errorf("invalid base URL %q: %w", curr.uri, err)
+			return docLocation{}, "", fmt.Errorf("invalid base URL %q: %w", curr.target, err)
 		}
 		relU, err := url.Parse(target)
 		if err != nil {
 			return docLocation{}, "", fmt.Errorf("invalid relative $ref %q: %w", ref, err)
 		}
 		resolved := baseU.ResolveReference(relU)
-		if resolved.Scheme != "http" && resolved.Scheme != "https" {
-			return docLocation{}, "", fmt.Errorf("unsupported resolved scheme in $ref %q", ref)
+		if resolved.Scheme == "" {
+			return docLocation{}, "", fmt.Errorf("invalid resolved URL in $ref %q", ref)
 		}
-		if b.remoteFetcher == nil {
-			return docLocation{}, "", fmt.Errorf("remote external $ref %q is disabled (pass -remote-tool ./ref.sh)", resolved.String())
+		return docLocation{external: true, isURL: true, target: resolved.String()}, ptr, nil
+	}
+	norm := strings.ReplaceAll(strings.TrimSpace(target), "\\", "/")
+	var resolved string
+	if strings.HasPrefix(norm, "/") {
+		resolved = path.Clean(norm)
+	} else {
+		base := curr.dir
+		if base == "" {
+			base = "."
 		}
-		return docLocation{external: true, isRemote: true, uri: resolved.String()}, ptr, nil
+		resolved = path.Clean(path.Join(base, norm))
 	}
-	if b.localFetcher != nil {
-		rel, err := resolveVirtualRefPath(curr.dir, target, ref)
-		if err != nil {
-			return docLocation{}, "", err
-		}
-		return docLocation{external: true, filePath: rel, dir: path.Dir(rel)}, ptr, nil
-	}
-	if curr.dir == "" {
-		return docLocation{}, "", fmt.Errorf("external $ref %q requires BaseDir", ref)
-	}
-	abs, err := resolveLocalRefPath(b.rootLoc.dir, curr.dir, target, ref)
-	if err != nil {
-		return docLocation{}, "", err
-	}
-	return docLocation{external: true, filePath: abs, dir: filepath.Dir(abs)}, ptr, nil
-}
-
-func resolveVirtualRefPath(currDir, target, ref string) (string, error) {
-	if strings.HasPrefix(target, "/") || strings.Contains(target, "\\") {
-		return "", fmt.Errorf("external $ref %q escapes virtual root", ref)
-	}
-	base := currDir
-	if base == "" {
-		base = "."
-	}
-	joined := path.Clean(path.Join(base, target))
-	if joined == "." || joined == ".." || strings.HasPrefix(joined, "../") || strings.HasPrefix(joined, "/") {
-		return "", fmt.Errorf("external $ref %q escapes virtual root", ref)
-	}
-	return joined, nil
-}
-
-func isWithinBaseDir(baseDir, targetPath string) bool {
-	rel, err := filepath.Rel(baseDir, targetPath)
-	if err != nil {
-		return false
-	}
-	return rel != "." && filepath.IsLocal(rel)
-}
-
-func evalPathSymlinks(p string) (string, error) {
-	real, err := filepath.EvalSymlinks(p)
-	if err == nil {
-		return real, nil
-	}
-	if !os.IsNotExist(err) {
-		return "", err
-	}
-	if _, lerr := os.Lstat(p); lerr == nil {
-		return "", err
-	}
-	parentDir := filepath.Dir(p)
-	if parentDir == p {
-		return p, nil
-	}
-	realParent, err := evalPathSymlinks(parentDir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(realParent, filepath.Base(p)), nil
-}
-
-func resolveLocalRefPath(rootDir, currDir, target, ref string) (string, error) {
-	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, `\`) {
-		return "", fmt.Errorf("external $ref %q escapes BaseDir", ref)
-	}
-	joined := filepath.Join(currDir, filepath.FromSlash(target))
-	abs, err := filepath.Abs(filepath.Clean(joined))
-	if err != nil {
-		return "", fmt.Errorf("resolve $ref path %q: %w", ref, err)
-	}
-	if !isWithinBaseDir(rootDir, abs) {
-		return "", fmt.Errorf("external $ref %q escapes BaseDir", ref)
-	}
-	realAbs, err := evalPathSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve $ref symlinks %q: %w", ref, err)
-	}
-	if !isWithinBaseDir(rootDir, realAbs) {
-		return "", fmt.Errorf("external $ref %q escapes BaseDir via symlink", ref)
-	}
-	return realAbs, nil
-}
-
-func readFileBounded(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > maxBytes {
-		return nil, fmt.Errorf("exceeds max size (%d bytes)", maxBytes)
-	}
-	return raw, nil
-}
-
-func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, ".apic-ref-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return docLocation{external: true, target: resolved, dir: path.Dir(resolved)}, ptr, nil
 }
 
 func (b *refBundler) loadDocument(loc docLocation) (any, error) {
@@ -211,26 +82,14 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 		return nil, fmt.Errorf("bundle: exceeded maximum external file limit (%d)", maxBundleFiles)
 	}
 
-	var raw []byte
-	var err error
-	if loc.isRemote {
-		raw, err = b.loadRemoteBytes(loc.uri)
-		if err != nil {
-			return nil, err
-		}
-	} else if b.localFetcher != nil {
-		raw, err = b.localFetcher(loc.filePath)
-		if err != nil {
-			return nil, fmt.Errorf("read external $ref %q: %w", loc.filePath, err)
-		}
-		if len(raw) > maxBundleFileSize {
-			return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", loc.filePath, maxBundleFileSize)
-		}
-	} else {
-		raw, err = readFileBounded(loc.filePath, maxBundleFileSize)
-		if err != nil {
-			return nil, fmt.Errorf("read external $ref %q: %w", loc.filePath, err)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := b.resolver(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("resolve external $ref %q: %w", key, err)
+	}
+	if len(raw) > maxBundleFileSize {
+		return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", key, maxBundleFileSize)
 	}
 
 	js, err := yaml.ToJSON(raw)
@@ -243,38 +102,6 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 	}
 	b.docs[key] = parsed
 	return parsed, nil
-}
-
-func (b *refBundler) loadRemoteBytes(rawURL string) ([]byte, error) {
-	var cachePath string
-	if b.cacheDir != "" {
-		sum := sha256.Sum256([]byte(rawURL))
-		cachePath = filepath.Join(b.cacheDir, hex.EncodeToString(sum[:])+".body")
-		if !b.refreshCache {
-			if cached, err := readFileBounded(cachePath, maxBundleFileSize); err == nil {
-				return cached, nil
-			}
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	raw, err := b.remoteFetcher(ctx, rawURL)
-	if err != nil {
-		return nil, fmt.Errorf("fetch external $ref %q: %w", rawURL, err)
-	}
-	if len(raw) > maxBundleFileSize {
-		return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", rawURL, maxBundleFileSize)
-	}
-	if cachePath != "" {
-		if err := os.MkdirAll(b.cacheDir, 0o755); err != nil {
-			return nil, fmt.Errorf("create ref cache dir %q: %w", b.cacheDir, err)
-		}
-		if err := writeFileAtomic(cachePath, raw, 0o600); err != nil {
-			return nil, fmt.Errorf("write ref cache %q: %w", cachePath, err)
-		}
-	}
-	return raw, nil
 }
 
 func (b *refBundler) loadPointer(loc docLocation, ptr string) (any, error) {
@@ -321,9 +148,9 @@ func (b *refBundler) allocSchemaName(loc docLocation, ptr string) string {
 		rawBase = unescapeJSONPointer(parts[len(parts)-1])
 	}
 	if rawBase == "" {
-		base := filepath.Base(loc.filePath)
-		if loc.isRemote {
-			if u, err := url.Parse(loc.uri); err == nil {
+		base := path.Base(loc.target)
+		if loc.isURL {
+			if u, err := url.Parse(loc.target); err == nil {
 				base = path.Base(u.Path)
 			}
 		}

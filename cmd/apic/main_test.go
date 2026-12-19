@@ -117,14 +117,14 @@ func TestConvertGeneratePipesStrict32AndComponents(t *testing.T) {
 	}
 }
 
-func TestRemoteToolScriptAndCache(t *testing.T) {
+func TestUnifiedResolverScript(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell script test")
 	}
 	tmp := t.TempDir()
-	counterFile := filepath.Join(tmp, "count.txt")
-	scriptPath := filepath.Join(tmp, "ref.sh")
-	script := "#!/bin/sh\nset -eu\necho x >> " + counterFile + "\ncat <<'EOF'\ntype: object\nproperties:\n  id:\n    type: string\nEOF\n"
+	logFile := filepath.Join(tmp, "targets.txt")
+	scriptPath := filepath.Join(tmp, "resolve.sh")
+	script := "#!/bin/sh\nset -eu\necho \"$1\" >> " + logFile + "\ncat <<'EOF'\ntype: object\nproperties:\n  id:\n    type: string\nEOF\n"
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -134,41 +134,37 @@ func TestRemoteToolScriptAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rootSpec := "openapi: 3.2.1\ninfo:\n  title: RemoteRef\n  version: '1.0'\npaths:\n  /x:\n    get:\n      operationId: getX\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: 'https://private.example.test/item.yaml'\n"
+	rootSpec := "openapi: 3.2.1\ninfo:\n  title: Composite\n  version: '1.0'\npaths:\n  /x:\n    get:\n      operationId: getX\n      responses:\n        200:\n          content:\n            application/json:\n              schema:\n                \x24ref: './schemas/item.yaml'\n"
 	inPath := filepath.Join(tmp, "root.yaml")
 	outPath := filepath.Join(tmp, "bundled.json")
-	genOutPath := filepath.Join(tmp, "remote_gen.go")
-	cacheDir := filepath.Join(tmp, ".cache", "refs")
+	genOutPath := filepath.Join(tmp, "gen.go")
 	_ = os.WriteFile(inPath, []byte(rootSpec), 0o600)
 
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", "builtin"}, nil, &stdout, &stderr); code != 1 {
+	// Implicit local directory resolution must fail closed without -resolver
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "requires a resolver") {
+		t.Fatalf("expected missing resolver error, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	stderr.Reset()
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-resolver", "builtin"}, nil, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected builtin rejection, got code=%d stderr=%s", code, stderr.String())
 	}
 
 	stderr.Reset()
-	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", failScriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "auth denied") {
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-resolver", failScriptPath}, nil, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "auth denied") {
 		t.Fatalf("expected failing script stderr message, got code=%d stderr=%s", code, stderr.String())
 	}
 
-	// Cold fetch via convert, warm cache hit via generate, then -refresh via generate
-	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("convert with ref.sh failed: code=%d stderr=%s", code, stderr.String())
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-in", inPath, "-out", outPath, "-resolver", scriptPath}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert with -resolver failed: code=%d stderr=%s", code, stderr.String())
 	}
-	if code := run([]string{"generate", "-in", inPath, "-out", genOutPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir}, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("generate warm cache failed: code=%d stderr=%s", code, stderr.String())
+	if code := run([]string{"generate", "-in", inPath, "-out", genOutPath, "-resolver", scriptPath}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("generate with -resolver failed: code=%d stderr=%s", code, stderr.String())
 	}
-	b, _ := os.ReadFile(counterFile)
-	if lines := strings.Count(string(b), "\n"); lines != 1 {
-		t.Fatalf("expected 1 remote tool call across convert + cached generate, got %d", lines)
-	}
-
-	if code := run([]string{"generate", "-in", inPath, "-out", genOutPath, "-remote-tool", scriptPath, "-cache-dir", cacheDir, "-refresh"}, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("generate -refresh failed: code=%d stderr=%s", code, stderr.String())
-	}
-	b, _ = os.ReadFile(counterFile)
-	if lines := strings.Count(string(b), "\n"); lines != 2 {
-		t.Fatalf("expected 2 remote tool calls after -refresh, got %d", lines)
+	b, _ := os.ReadFile(logFile)
+	if got := strings.TrimSpace(string(b)); got != "schemas/item.yaml\nschemas/item.yaml" {
+		t.Fatalf("unexpected resolver targets: %q", got)
 	}
 }
 
@@ -207,7 +203,7 @@ func TestCLIDispatchErrorsAndHelpers(t *testing.T) {
 		{"convert-bad-json", []string{"convert", "-to", "openapi@3.2", "-in", badPath, "-out", outPath}, 1},
 		{"generate-missing", []string{"generate", "-in", missingPath}, 1},
 		{"generate-bad-json", []string{"generate", "-in", badPath}, 1},
-		{"generate-builtin-tool", []string{"generate", "-in", validPath, "-remote-tool", "builtin"}, 1},
+		{"generate-builtin-resolver", []string{"generate", "-in", validPath, "-resolver", "builtin"}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,9 +214,6 @@ func TestCLIDispatchErrorsAndHelpers(t *testing.T) {
 		})
 	}
 
-	if got := safeBaseDir("/dev/fd/63"); got != "" {
-		t.Fatalf("expected empty baseDir for /dev/fd/63, got %q", got)
-	}
 	var lbBuf bytes.Buffer
 	lb := &limitedBuffer{buf: &lbBuf, limit: 4}
 	_, _ = lb.Write([]byte("abcdef"))
