@@ -281,3 +281,79 @@ func TestBundleURLResolverStrict32AndErrors(t *testing.T) {
 		t.Fatalf("expected collision-resolved Inside2, got %+v err=%v", doc, err)
 	}
 }
+
+func TestBundlePartialModeFailureGraph(t *testing.T) {
+	spec := `openapi: 3.1.0
+info:
+  title: Fragmented
+  version: "1.0.0"
+paths:
+  /healthy:
+    get:
+      operationId: getHealthy
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Healthy"
+  /broken:
+    get:
+      operationId: getBroken
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrokenParent"
+  /brokenPath:
+    $ref: "./missing_path.yaml"
+webhooks:
+  brokenHook:
+    $ref: "./missing_hook.yaml"
+components:
+  schemas:
+    Healthy:
+      type: object
+      properties:
+        ok:
+          type: boolean
+    BrokenLeaf:
+      $ref: "./missing_leaf.yaml"
+    BrokenParent:
+      type: object
+      properties:
+        leaf:
+          $ref: "#/components/schemas/BrokenLeaf"
+  responses:
+    BrokenResp:
+      description: err
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BrokenLeaf"
+`
+	if _, err := openapi.UpgradeBytes([]byte(spec), openapi.UpgradeOptions{}); err == nil {
+		t.Fatal("expected strict mode to fail closed")
+	}
+
+	res, err := openapi.UpgradeBytesWithReport([]byte(spec), openapi.UpgradeOptions{Partial: true})
+	if err != nil {
+		t.Fatalf("partial UpgradeBytesWithReport failed: %v", err)
+	}
+	if res.Graph == nil || len(res.Graph.Missing) != 3 {
+		t.Fatalf("expected 3 missing refs in failure graph, got %+v", res.Graph)
+	}
+	doc, err := openapi.ParseStrict32(res.Spec, openapi.UpgradeOptions{})
+	if err != nil {
+		t.Fatalf("pruned partial spec must be valid OpenAPI 3.2.1: %v", err)
+	}
+	if doc.Paths["/healthy"] == nil || doc.Paths["/broken"] != nil || doc.Paths["/brokenPath"] != nil {
+		t.Fatalf("unexpected paths after partial pruning: %+v", doc.Paths)
+	}
+	if doc.Components.Schemas["Healthy"] == nil || doc.Components.Schemas["BrokenLeaf"] != nil || doc.Components.Schemas["BrokenParent"] != nil {
+		t.Fatalf("unexpected schemas after partial pruning: %+v", doc.Components.Schemas)
+	}
+}

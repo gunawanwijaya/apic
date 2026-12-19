@@ -3,9 +3,9 @@ package wsdl
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"sort"
-	"strings"
+
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 )
 
 type wsdlPart struct {
@@ -49,25 +49,50 @@ type wsdlEndpoint struct {
 	Address string
 }
 
+// Result holds the compiled OpenAPI 3.2.1 JSON and optional failure-only
+// dependency graph when Options.Partial is true and external imports failed.
+type Result struct {
+	Spec  []byte
+	Graph *depgraph.Report
+}
+
 // ConvertToOpenAPI compiles a WSDL 1.1 or standalone XSD 1.0 document into
 // canonical OpenAPI 3.2.1 JSON bytes.
 func ConvertToOpenAPI(raw []byte, opts Options) ([]byte, error) {
-	bundle, err := loadXMLBundle(raw, opts)
+	res, err := ConvertToOpenAPIWithReport(raw, opts)
 	if err != nil {
 		return nil, err
 	}
+	return res.Spec, nil
+}
 
-	compiler := newSchemaCompiler(bundle)
-	compiler.compileAll()
+// ConvertToOpenAPIWithReport compiles WSDL 1.1 or XSD 1.0 into OpenAPI 3.2.1
+// and returns a failure-only dependency graph when partial compilation prunes
+// tainted schemas or operations.
+func ConvertToOpenAPIWithReport(raw []byte, opts Options) (Result, error) {
+	bundle, err := loadXMLBundle(raw, opts)
+	if err != nil {
+		return Result{}, err
+	}
+
+	compiler := newSchemaCompiler(bundle, opts.Partial)
+	if err := compiler.compileAll(); err != nil {
+		return Result{}, err
+	}
 
 	var doc map[string]any
 	if bundle.isWSDL {
 		doc, err = buildWSDLDocument(bundle, compiler)
 		if err != nil {
-			return nil, err
+			return Result{}, err
 		}
 	} else {
 		doc = buildXSDDocument(bundle, compiler)
+	}
+
+	var graph *depgraph.Report
+	if opts.Partial {
+		graph = pruneWSDLPartial(doc, bundle.graph)
 	}
 
 	var buf bytes.Buffer
@@ -75,9 +100,33 @@ func ConvertToOpenAPI(raw []byte, opts Options) ([]byte, error) {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(doc); err != nil {
-		return nil, err
+		return Result{}, err
 	}
-	return buf.Bytes(), nil
+	return Result{Spec: buf.Bytes(), Graph: graph}, nil
+}
+
+func pruneWSDLPartial(doc map[string]any, gb *depgraph.Builder) *depgraph.Report {
+	rep := gb.Build()
+	if rep == nil {
+		return nil
+	}
+	if comp, ok := doc["components"].(map[string]any); ok {
+		if schemas, ok := comp["schemas"].(map[string]any); ok {
+			for name := range schemas {
+				if gb.IsBlocked(depgraph.SchemaID(name)) {
+					delete(schemas, name)
+				}
+			}
+		}
+	}
+	if paths, ok := doc["paths"].(map[string]any); ok {
+		for p := range paths {
+			if gb.IsBlocked(depgraph.OpID("POST " + p)) {
+				delete(paths, p)
+			}
+		}
+	}
+	return rep
 }
 
 func buildXSDDocument(bundle *loadedBundle, compiler *schemaCompiler) map[string]any {
@@ -248,6 +297,9 @@ func buildWSDLDocument(bundle *loadedBundle, compiler *schemaCompiler) (map[stri
 				xSoap["endpoint"] = ep.Address
 			}
 
+			opNodeID := depgraph.OpID("POST " + pathKey)
+			bundle.graph.Register(opNodeID, depgraph.KindOperation, opID)
+			compiler.ownerID = opNodeID
 			opObj := map[string]any{
 				"operationId": opID,
 				"x-soap":      xSoap,
@@ -296,7 +348,11 @@ func buildWSDLDocument(bundle *loadedBundle, compiler *schemaCompiler) (map[stri
 			}
 			opObj["responses"] = responses
 			paths[pathKey] = map[string]any{"post": opObj}
+			compiler.ownerID = ""
 		}
+	}
+	if !compiler.partial && compiler.firstErr != nil {
+		return nil, compiler.firstErr
 	}
 
 	title := bundle.root.attr("name")
@@ -329,132 +385,4 @@ func buildWSDLDocument(bundle *loadedBundle, compiler *schemaCompiler) (map[stri
 		doc["servers"] = servers
 	}
 	return doc, nil
-}
-
-func parseBinding(bNode *xmlNode, tns string) (*wsdlBinding, error) {
-	var soapNS, soapVer, defaultStyle string
-	if sb := bNode.firstChild(nsSOAP11, "binding"); sb != nil {
-		soapNS, soapVer, defaultStyle = nsSOAP11, "1.1", sb.attr("style")
-	} else if sb := bNode.firstChild(nsSOAP12, "binding"); sb != nil {
-		soapNS, soapVer, defaultStyle = nsSOAP12, "1.2", sb.attr("style")
-	} else {
-		return nil, nil
-	}
-	if defaultStyle == "" {
-		defaultStyle = "document"
-	}
-	if !strings.EqualFold(defaultStyle, "document") {
-		return nil, fmt.Errorf("SOAP binding %q uses unsupported style %q (only document/literal is supported)", bNode.attr("name"), defaultStyle)
-	}
-
-	b := &wsdlBinding{
-		Name:        qname{Space: tns, Local: bNode.attr("name")},
-		PortType:    bNode.resolveQName(bNode.attr("type"), tns),
-		Style:       "document",
-		SOAPVersion: soapVer,
-		Ops:         make(map[string]*wsdlBoundOp),
-	}
-
-	for _, op := range bNode.children(nsWSDL11, "operation") {
-		opName := op.attr("name")
-		bop := &wsdlBoundOp{Name: opName, Style: defaultStyle}
-		if sop := op.firstChild(soapNS, "operation"); sop != nil {
-			bop.Action = sop.attr("soapAction")
-			if st := sop.attr("style"); st != "" {
-				if !strings.EqualFold(st, "document") {
-					return nil, fmt.Errorf("SOAP operation %q uses unsupported style %q (only document/literal is supported)", opName, st)
-				}
-				bop.Style = "document"
-			}
-		}
-		for _, dir := range []string{"input", "output"} {
-			dn := op.firstChild(nsWSDL11, dir)
-			if dn == nil {
-				continue
-			}
-			if body := dn.firstChild(soapNS, "body"); body != nil {
-				if use := body.attr("use"); use != "" && !strings.EqualFold(use, "literal") {
-					return nil, fmt.Errorf("SOAP operation %q %s uses unsupported encoding %q (only document/literal is supported)", opName, dir, use)
-				}
-			}
-			if dir == "input" {
-				for _, hdr := range dn.children(soapNS, "header") {
-					if use := hdr.attr("use"); use != "" && !strings.EqualFold(use, "literal") {
-						return nil, fmt.Errorf("SOAP operation %q header uses unsupported encoding %q", opName, use)
-					}
-					bop.Headers = append(bop.Headers, wsdlHeader{
-						Message: hdr.resolveQName(hdr.attr("message"), tns),
-						Part:    hdr.attr("part"),
-					})
-				}
-			}
-		}
-		b.Ops[opName] = bop
-	}
-	return b, nil
-}
-
-func schemaForMessage(parts []wsdlPart, compiler *schemaCompiler) map[string]any {
-	if len(parts) == 0 {
-		return nil
-	}
-	if len(parts) == 1 {
-		return schemaForPart(parts[0], compiler)
-	}
-	props := make(map[string]any, len(parts))
-	req := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p.Name == "" {
-			continue
-		}
-		props[p.Name] = schemaForPart(p, compiler)
-		req = append(req, p.Name)
-	}
-	sort.Strings(req)
-	return map[string]any{"type": "object", "properties": props, "required": req}
-}
-
-func schemaForMessagePart(parts []wsdlPart, partName string, compiler *schemaCompiler) map[string]any {
-	for _, p := range parts {
-		if p.Name == partName {
-			return schemaForPart(p, compiler)
-		}
-	}
-	return nil
-}
-
-func schemaForPart(p wsdlPart, compiler *schemaCompiler) map[string]any {
-	if p.Element.Local != "" {
-		if ref, ok := compiler.refForElement(p.Element); ok {
-			return ref
-		}
-	}
-	if p.Type.Local != "" {
-		return compiler.refForType(p.Type)
-	}
-	return map[string]any{"type": "object"}
-}
-
-func schemaForFaults(faults map[string]qname, messages map[qname][]wsdlPart, compiler *schemaCompiler) map[string]any {
-	if len(faults) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(faults))
-	for k := range faults {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	var branches []any
-	for _, name := range names {
-		if s := schemaForMessage(messages[faults[name]], compiler); s != nil {
-			branches = append(branches, s)
-		}
-	}
-	if len(branches) == 0 {
-		return nil
-	}
-	if len(branches) == 1 {
-		return branches[0].(map[string]any)
-	}
-	return map[string]any{"oneOf": branches}
 }

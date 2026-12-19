@@ -486,3 +486,66 @@ func TestLoaderEdgeCasesAndDiamondDedup(t *testing.T) {
 		})
 	}
 }
+
+func TestWSDLStrictUnknownTypeAndPartialFailureGraph(t *testing.T) {
+	// Strict mode must fail closed on unknown QName (no silent string fallback)
+	dangling := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://ex.test/s" xmlns:tns="http://ex.test/s">
+  <xs:element name="Bad" type="tns:DoesNotExist"/>
+</xs:schema>`
+	if _, err := wsdl.ConvertToOpenAPI([]byte(dangling), wsdl.Options{}); err == nil || !strings.Contains(err.Error(), "unresolved XML type") {
+		t.Fatalf("expected strict unresolved type error, got %v", err)
+	}
+
+	// Partial mode with missing Common.xsd prunes blocked types/ops and retains healthy ones
+	partialWSDL := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+  xmlns:tns="http://ex.test/cards"
+  xmlns:cmn="http://ex.test/common"
+  targetNamespace="http://ex.test/cards">
+  <wsdl:types>
+    <xs:schema targetNamespace="http://ex.test/cards" xmlns:tns="http://ex.test/cards" xmlns:cmn="http://ex.test/common">
+      <xs:import namespace="http://ex.test/common" schemaLocation="Common.xsd"/>
+      <xs:complexType name="BrokenLeaf">
+        <xs:sequence><xs:element name="m" type="cmn:Money"/></xs:sequence>
+      </xs:complexType>
+      <xs:element name="BrokenReq" type="tns:BrokenLeaf"/>
+      <xs:element name="HealthyReq" type="xs:string"/>
+      <xs:element name="HealthyRes" type="xs:boolean"/>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="BIn"><wsdl:part name="p" element="tns:BrokenReq"/></wsdl:message>
+  <wsdl:message name="HIn"><wsdl:part name="p" element="tns:HealthyReq"/></wsdl:message>
+  <wsdl:message name="HOut"><wsdl:part name="p" element="tns:HealthyRes"/></wsdl:message>
+  <wsdl:portType name="PT">
+    <wsdl:operation name="BrokenOp"><wsdl:input message="tns:BIn"/><wsdl:output message="tns:HOut"/></wsdl:operation>
+    <wsdl:operation name="HealthyOp"><wsdl:input message="tns:HIn"/><wsdl:output message="tns:HOut"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="B" type="tns:PT">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="BrokenOp"><soap:operation soapAction=""/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+    <wsdl:operation name="HealthyOp"><soap:operation soapAction=""/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+  </wsdl:binding>
+</wsdl:definitions>`
+
+	res, err := wsdl.ConvertToOpenAPIWithReport([]byte(partialWSDL), wsdl.Options{Partial: true})
+	if err != nil {
+		t.Fatalf("partial WSDL failed: %v", err)
+	}
+	if res.Graph == nil || len(res.Graph.Missing) != 1 || res.Graph.Missing[0] != "Common.xsd" {
+		t.Fatalf("unexpected partial graph: %+v", res.Graph)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(res.Spec, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	if paths["/PT/HealthyOp"] == nil || paths["/PT/BrokenOp"] != nil {
+		t.Fatalf("expected only HealthyOp to survive pruning, got paths=%v", paths)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	if schemas["HealthyReq"] == nil || schemas["BrokenLeaf"] != nil || schemas["BrokenReq"] != nil {
+		t.Fatalf("expected BrokenLeaf/BrokenReq pruned and HealthyReq kept, got %v", schemas)
+	}
+}

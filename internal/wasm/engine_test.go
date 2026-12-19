@@ -331,3 +331,32 @@ func TestNormalizeWSDLNeedResume(t *testing.T) {
 		t.Fatalf("expected done WSDL normalize, got data=%v errs=%v", data, errs)
 	}
 }
+
+func TestNormalizePartialWSDLNeedResume(t *testing.T) {
+	e := NewEngine("0.7.2")
+	frag := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://ex.test/v2" xmlns:cmn="http://ex.test/cmn">
+  <xs:import namespace="http://ex.test/cmn" schemaLocation="Common.xsd"/>
+  <xs:complexType name="Broken"><xs:sequence><xs:element name="x" type="cmn:Money"/></xs:sequence></xs:complexType>
+  <xs:complexType name="Healthy"><xs:sequence><xs:element name="id" type="xs:string"/></xs:sequence></xs:complexType>
+</xs:schema>`
+
+	data, errs := decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{Input: frag, Partial: true})))
+	if len(errs) != 0 || data["status"] != "need" {
+		t.Fatalf("expected need in partial mode before host fails ref, got data=%v errs=%v", data, errs)
+	}
+	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session: data["session"].(string),
+		Failed:  map[string]string{"Common.xsd": "file not dropped"},
+	})))
+	if len(errs) != 0 || data["status"] != "done" || data["partial"] != true {
+		t.Fatalf("expected done partial result, got data=%v errs=%v", data, errs)
+	}
+	graph := data["graph"].(map[string]any)
+	if len(graph["missing"].([]any)) != 1 {
+		t.Fatalf("unexpected graph: %v", graph)
+	}
+	schemas := data["spec"].(map[string]any)["components"].(map[string]any)["schemas"].(map[string]any)
+	if schemas["Healthy"] == nil || schemas["Broken"] != nil {
+		t.Fatalf("expected Healthy kept and Broken pruned, got %v", schemas)
+	}
+}

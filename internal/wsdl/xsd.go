@@ -4,19 +4,27 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 )
+
+const nsXML = "http://www.w3.org/XML/1998/namespace"
 
 type schemaCompiler struct {
 	bundle    *loadedBundle
+	partial   bool
+	ownerID   string
+	firstErr  error
 	typeNames map[qname]string
 	elemNames map[qname]string
 	schemas   map[string]any
 	usedNames map[string]bool
 }
 
-func newSchemaCompiler(b *loadedBundle) *schemaCompiler {
+func newSchemaCompiler(b *loadedBundle, partial bool) *schemaCompiler {
 	sc := &schemaCompiler{
 		bundle:    b,
+		partial:   partial,
 		typeNames: make(map[qname]string, len(b.types)),
 		elemNames: make(map[qname]string, len(b.elements)),
 		schemas:   make(map[string]any),
@@ -58,15 +66,19 @@ func (sc *schemaCompiler) assignNames() {
 	}
 }
 
-func (sc *schemaCompiler) compileAll() {
+func (sc *schemaCompiler) compileAll() error {
 	for _, qn := range sc.bundle.typeList {
 		decl := sc.bundle.types[qn]
 		name := sc.typeNames[qn]
+		sc.ownerID = depgraph.SchemaID(name)
+		sc.bundle.graph.Register(sc.ownerID, depgraph.KindSchema, name)
 		sc.schemas[name] = sc.compileTypeDecl(decl)
 	}
 	for _, qn := range sc.bundle.elemList {
 		decl := sc.bundle.elements[qn]
 		name := sc.elemNames[qn]
+		sc.ownerID = depgraph.SchemaID(name)
+		sc.bundle.graph.Register(sc.ownerID, depgraph.KindSchema, name)
 		s := sc.compileElementBody(decl.node, decl.targetNS, decl.elemQual, decl.attrQual)
 		if _, hasRef := s["$ref"]; !hasRef {
 			xmlMeta := map[string]any{"name": qn.Local}
@@ -77,10 +89,37 @@ func (sc *schemaCompiler) compileAll() {
 		}
 		sc.schemas[name] = s
 	}
+	sc.ownerID = ""
+	if !sc.partial && sc.firstErr != nil {
+		return sc.firstErr
+	}
+	return nil
+}
+
+func (sc *schemaCompiler) noteUnresolved(qn qname, kind string) {
+	label := qn.Local
+	if qn.Space != "" {
+		label = "{" + qn.Space + "}" + qn.Local
+	}
+	reason := fmt.Sprintf("unresolved XML %s %s", kind, label)
+	if !sc.partial {
+		if sc.firstErr == nil {
+			sc.firstErr = fmt.Errorf("%s", reason)
+		}
+		return
+	}
+	if target, ok := sc.bundle.missingNS[qn.Space]; ok {
+		sc.bundle.graph.AddDep(sc.ownerID, depgraph.RefID(target))
+		return
+	}
+	symID := depgraph.SymbolID(label)
+	sc.bundle.graph.MarkMissing(symID, depgraph.KindSymbol, label, reason)
+	sc.bundle.graph.AddDep(sc.ownerID, symID)
 }
 
 func (sc *schemaCompiler) refForElement(qn qname) (map[string]any, bool) {
 	if name, ok := sc.elemNames[qn]; ok {
+		sc.bundle.graph.AddDep(sc.ownerID, depgraph.SchemaID(name))
 		return map[string]any{"$ref": "#/components/schemas/" + name}, true
 	}
 	return nil, false
@@ -90,12 +129,18 @@ func (sc *schemaCompiler) refForType(qn qname) map[string]any {
 	if qn.Space == nsXSD {
 		return mapXSDPrimitive(qn.Local)
 	}
+	if qn.Space == nsXML {
+		return map[string]any{"type": "string"}
+	}
 	if name, ok := sc.typeNames[qn]; ok {
+		sc.bundle.graph.AddDep(sc.ownerID, depgraph.SchemaID(name))
 		return map[string]any{"$ref": "#/components/schemas/" + name}
 	}
 	if name, ok := sc.elemNames[qn]; ok {
+		sc.bundle.graph.AddDep(sc.ownerID, depgraph.SchemaID(name))
 		return map[string]any{"$ref": "#/components/schemas/" + name}
 	}
+	sc.noteUnresolved(qn, "type")
 	return map[string]any{"type": "string"}
 }
 

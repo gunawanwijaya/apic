@@ -35,7 +35,7 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 	if target == "" {
 		return curr, ptr, nil
 	}
-	if b.resolver == nil {
+	if b.resolver == nil && !b.partial {
 		return docLocation{}, "", fmt.Errorf("composite schema external $ref %q requires a resolver (pass -resolver <cmd>; implicit directory and network access are forbidden)", ref)
 	}
 	if strings.Contains(target, "://") {
@@ -82,6 +82,9 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 		return nil, fmt.Errorf("bundle: exceeded maximum external file limit (%d)", maxBundleFiles)
 	}
 
+	if b.resolver == nil {
+		return nil, fmt.Errorf("no resolver configured for %q", key)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	raw, err := b.resolver(ctx, key)

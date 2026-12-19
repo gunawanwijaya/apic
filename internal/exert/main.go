@@ -324,19 +324,19 @@ func formatVersion(info *debug.BuildInfo, ok bool, fallbackGo string) string {
 
 func (e *env) usage() {
 	fmt.Fprintln(e.stderr, `Usage:
-  rig doctor     [-dir=.] [-strict-go=true] [-lint-major=2] [-hooks=false] [-out=table|json]
-  rig check      [-dir=.] [-all] [-fix] [-failfast=true] [-timeout=20s] [-max-deps=0] [-tidy=true] [-warn-loc=450] [-vet=true] [-lint=true] [-test=false]
-  rig hooks      [-dir=.] [-install | -status]
-  rig loc        [-dir=.] [-tests=false] [-warn-loc=450] [-top=20] [-out=table|md|log|json] [-fail-on-warn]
-  rig cover      [-dir=.] [-profile=file] [-by=file|pkg|func] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-cover=80] [-min-total=0] [-fail-on-warn]
-  rig bench      [-dir=.] [-in=file|-] [-pkgs=...] [-timeout=60s] [-sort=ns|bytes|allocs] [-save=file] [-baseline=file] [-max-regress=0]
-  rig fuzz       [-dir=.] [-time=5s] [-timeout=25s] [-failfast=true] [-list]
-  rig all        [-dir=.] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|md|log|json] [-fail-on-warn]
-  rig x02        [-dir=.]
-  rig x03        [-dir=.] [-wasm=.cache/exert/bin/apic.wasm] [-max-raw=6815744] [-max-gzip=1887437]
-  rig x06        [-dir=.]
-  rig x07        [-dir=.]
-  rig examples   [-dir=.]
-  rig corpus     [-dir=.] [-cache=.cache/corpus] [-work=.cache/exert/tmp/corpus] [-refresh] [-keep] [all|petstore|stripe|github|openai|telegram]
-  rig version`)
+  tool doctor     [-dir=.] [-strict-go=true] [-lint-major=2] [-hooks=false] [-out=table|json]
+  tool check      [-dir=.] [-all] [-fix] [-failfast=true] [-timeout=20s] [-max-deps=0] [-tidy=true] [-warn-loc=450] [-vet=true] [-lint=true] [-test=false]
+  tool hooks      [-dir=.] [-install | -status]
+  tool loc        [-dir=.] [-tests=false] [-warn-loc=450] [-top=20] [-out=table|md|log|json] [-fail-on-warn]
+  tool cover      [-dir=.] [-profile=file] [-by=file|pkg|func] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-cover=80] [-min-total=0] [-fail-on-warn]
+  tool bench      [-dir=.] [-in=file|-] [-pkgs=...] [-timeout=60s] [-sort=ns|bytes|allocs] [-save=file] [-baseline=file] [-max-regress=0]
+  tool fuzz       [-dir=.] [-time=5s] [-timeout=25s] [-failfast=true] [-list]
+  tool all        [-dir=.] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|md|log|json] [-fail-on-warn]
+  tool x02        [-dir=.]
+  tool x03        [-dir=.] [-wasm=.cache/exert/bin/apic.wasm] [-max-raw=6815744] [-max-gzip=1887437]
+  tool x06        [-dir=.]
+  tool x07        [-dir=.]
+  tool examples   [-dir=.]
+  tool corpus    [-dir=.] [-cache=.cache/corpus] [-work=.cache/exert/tmp/corpus] [-refresh] [-keep] [-fetch-only] [all|petstore|stripe|github|openai|telegram|iccp]
+  tool version`)
 }

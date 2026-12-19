@@ -2,11 +2,14 @@ package wsdl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 )
 
 const (
@@ -21,6 +24,7 @@ type Resolver func(ctx context.Context, target string) ([]byte, error)
 type Options struct {
 	BaseRef  string
 	Resolver Resolver
+	Partial  bool
 }
 
 type docLoc struct {
@@ -39,17 +43,20 @@ type xsdDecl struct {
 }
 
 type loadedBundle struct {
-	isWSDL   bool
-	root     *xmlNode
-	wsdlDocs []*xmlNode
-	elements map[qname]xsdDecl
-	elemList []qname
-	types    map[qname]xsdDecl
-	typeList []qname
+	isWSDL    bool
+	root      *xmlNode
+	wsdlDocs  []*xmlNode
+	elements  map[qname]xsdDecl
+	elemList  []qname
+	types     map[qname]xsdDecl
+	typeList  []qname
+	missingNS map[string]string
+	graph     *depgraph.Builder
 }
 
 type loader struct {
 	resolver Resolver
+	partial  bool
 	loaded   map[string]bool
 	bundle   *loadedBundle
 }
@@ -63,11 +70,14 @@ func loadXMLBundle(raw []byte, opts Options) (*loadedBundle, error) {
 
 	l := &loader{
 		resolver: opts.Resolver,
+		partial:  opts.Partial,
 		loaded:   make(map[string]bool),
 		bundle: &loadedBundle{
-			root:     root,
-			elements: make(map[qname]xsdDecl),
-			types:    make(map[qname]xsdDecl),
+			root:      root,
+			elements:  make(map[qname]xsdDecl),
+			types:     make(map[qname]xsdDecl),
+			missingNS: make(map[string]string),
+			graph:     depgraph.New(),
 		},
 	}
 
@@ -108,7 +118,7 @@ func (l *loader) resolveTarget(curr docLoc, rawRef string) (docLoc, error) {
 	if ref == "" {
 		return docLoc{}, nil
 	}
-	if l.resolver == nil {
+	if l.resolver == nil && !l.partial {
 		return docLoc{}, fmt.Errorf("composite schema external import %q requires a resolver (pass -resolver <cmd>; implicit directory and network access are forbidden)", ref)
 	}
 	if strings.Contains(ref, "://") {
@@ -143,7 +153,7 @@ func (l *loader) resolveTarget(curr docLoc, rawRef string) (docLoc, error) {
 	return docLoc{target: resolved, dir: path.Dir(resolved)}, nil
 }
 
-func (l *loader) fetchXML(loc docLoc) (*xmlNode, bool, error) {
+func (l *loader) fetchXML(loc docLoc, importNS string) (*xmlNode, bool, error) {
 	if loc.target == "" {
 		return nil, false, nil
 	}
@@ -153,21 +163,46 @@ func (l *loader) fetchXML(loc docLoc) (*xmlNode, bool, error) {
 	if len(l.loaded) >= maxImportFiles {
 		return nil, false, fmt.Errorf("exceeded maximum external import limit (%d)", maxImportFiles)
 	}
+	if l.resolver == nil {
+		if l.partial {
+			l.recordMissing(loc.target, importNS, "no resolver configured")
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("composite schema external import %q requires a resolver (pass -resolver <cmd>; implicit directory and network access are forbidden)", loc.target)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	raw, err := l.resolver(ctx, loc.target)
 	if err != nil {
-		return nil, false, fmt.Errorf("resolve external import %q: %w", loc.target, err)
+		if errors.Is(err, depgraph.ErrPending) || !l.partial {
+			return nil, false, fmt.Errorf("resolve external import %q: %w", loc.target, err)
+		}
+		l.recordMissing(loc.target, importNS, err.Error())
+		return nil, true, nil
 	}
 	if len(raw) > maxImportFileSize {
 		return nil, false, fmt.Errorf("external import %q exceeds max size (%d bytes)", loc.target, maxImportFileSize)
 	}
 	node, err := parseXML(raw)
 	if err != nil {
+		if l.partial {
+			l.recordMissing(loc.target, importNS, fmt.Sprintf("parse XML: %v", err))
+			return nil, true, nil
+		}
 		return nil, false, fmt.Errorf("parse external import %q: %w", loc.target, err)
 	}
 	l.loaded[loc.target] = true
 	return node, false, nil
+}
+
+func (l *loader) recordMissing(target, importNS, reason string) {
+	l.loaded[target] = true
+	l.bundle.graph.AddMissingRef(target, reason)
+	if importNS != "" {
+		if _, exists := l.bundle.missingNS[importNS]; !exists {
+			l.bundle.missingNS[importNS] = target
+		}
+	}
 }
 
 func (l *loader) ingestWSDL(def *xmlNode, loc docLoc) error {
@@ -182,7 +217,7 @@ func (l *loader) ingestWSDL(def *xmlNode, loc docLoc) error {
 		if err != nil {
 			return err
 		}
-		child, seen, err := l.fetchXML(nextLoc)
+		child, seen, err := l.fetchXML(nextLoc, imp.attr("namespace"))
 		if err != nil || seen || child == nil {
 			if err != nil {
 				return err
@@ -238,7 +273,11 @@ func (l *loader) ingestSchema(schema *xmlNode, loc docLoc, inheritedNS string) e
 			if err != nil {
 				return err
 			}
-			impNode, seen, err := l.fetchXML(nextLoc)
+			impNS := child.attr("namespace")
+			if impNS == "" && child.Name.Local == "include" {
+				impNS = tns
+			}
+			impNode, seen, err := l.fetchXML(nextLoc, impNS)
 			if err != nil {
 				return err
 			}

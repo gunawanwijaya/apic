@@ -184,6 +184,7 @@ func (e *env) runCorpus(args []string) int {
 	workDir := fs.String("work", filepath.Join(".cache", "exert", "tmp", "corpus"), "Temporary corpus build directory")
 	refresh := fs.Bool("refresh", false, "Re-fetch cached upstream specs")
 	keep := fs.Bool("keep", false, "Keep generated corpus modules under -work")
+	fetchOnly := fs.Bool("fetch-only", false, "Only download and extract corpus archives into -cache")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -215,26 +216,18 @@ func (e *env) runCorpus(args []string) int {
 		defer func() { _ = os.RemoveAll(workAbs) }()
 	}
 
-	ctx := context.Background()
-	apicBin := filepath.Join(workAbs, "apic")
-	hewBin := filepath.Join(workAbs, "hew")
-	if _, errOut, err := e.runner.Run(ctx, opts.dir, "go", "build", "-o", apicBin, "./cmd/apic"); err != nil {
-		fmt.Fprintf(e.stderr, "corpus: build apic: %v\n%s\n", err, string(errOut))
-		return 1
-	}
-	if _, errOut, err := e.runner.Run(ctx, opts.dir, "go", "build", "-o", hewBin, "./examples/hew"); err != nil {
-		fmt.Fprintf(e.stderr, "corpus: build hew: %v\n%s\n", err, string(errOut))
-		return 1
-	}
-
 	var specs []corpusSpec
 	runTelegram := false
+	runICCP := false
 	switch target {
 	case "all":
 		specs = defaultCorpora
 		runTelegram = true
+		runICCP = true
 	case "telegram":
 		runTelegram = true
+	case "iccp":
+		runICCP = true
 	default:
 		for _, c := range defaultCorpora {
 			if c.pkg == target {
@@ -242,20 +235,49 @@ func (e *env) runCorpus(args []string) int {
 			}
 		}
 		if len(specs) == 0 {
-			fmt.Fprintf(e.stderr, "corpus: unknown target %q (valid: all|petstore|stripe|github|openai|telegram)\n", target)
+			fmt.Fprintf(e.stderr, "corpus: unknown target %q (valid: all|petstore|stripe|github|openai|telegram|iccp)\n", target)
 			return 2
 		}
 	}
 
+	ctx := context.Background()
+	apicBin := filepath.Join(workAbs, "apic")
+	hewBin := filepath.Join(workAbs, "hew")
+	resolverBin := filepath.Join(workAbs, "resolver")
+	if !*fetchOnly {
+		if _, errOut, err := e.runner.Run(ctx, opts.dir, "go", "build", "-o", apicBin, "./cmd/apic"); err != nil {
+			fmt.Fprintf(e.stderr, "corpus: build apic: %v\n%s\n", err, string(errOut))
+			return 1
+		}
+		if runTelegram {
+			if _, errOut, err := e.runner.Run(ctx, opts.dir, "go", "build", "-o", hewBin, "./examples/hew"); err != nil {
+				fmt.Fprintf(e.stderr, "corpus: build hew: %v\n%s\n", err, string(errOut))
+				return 1
+			}
+		}
+		if runICCP {
+			if _, errOut, err := e.runner.Run(ctx, opts.dir, "go", "build", "-o", resolverBin, "./examples/resolver/go"); err != nil {
+				fmt.Fprintf(e.stderr, "corpus: build resolver: %v\n%s\n", err, string(errOut))
+				return 1
+			}
+		}
+	}
+
 	for _, c := range specs {
-		if err := e.execOpenAPICorpus(ctx, opts.dir, apicBin, cacheAbs, workAbs, c, *refresh); err != nil {
+		if err := e.execOpenAPICorpus(ctx, opts.dir, apicBin, cacheAbs, workAbs, c, *refresh, *fetchOnly); err != nil {
 			fmt.Fprintf(e.stderr, "corpus (%s): %v\n", c.pkg, err)
 			return 1
 		}
 	}
-	if runTelegram {
+	if runTelegram && !*fetchOnly {
 		if err := e.execTelegramCorpus(ctx, opts.dir, apicBin, hewBin, workAbs); err != nil {
 			fmt.Fprintf(e.stderr, "corpus (telegram): %v\n", err)
+			return 1
+		}
+	}
+	if runICCP {
+		if err := e.execICCPCorpus(ctx, opts.dir, apicBin, resolverBin, cacheAbs, workAbs, *refresh, *fetchOnly); err != nil {
+			fmt.Fprintf(e.stderr, "corpus (iccp): %v\n", err)
 			return 1
 		}
 	}
@@ -263,13 +285,16 @@ func (e *env) runCorpus(args []string) int {
 	return 0
 }
 
-func (e *env) execOpenAPICorpus(ctx context.Context, root, apicBin, cacheDir, workDir string, c corpusSpec, refresh bool) error {
+func (e *env) execOpenAPICorpus(ctx context.Context, root, apicBin, cacheDir, workDir string, c corpusSpec, refresh, fetchOnly bool) error {
 	specPath := filepath.Join(cacheDir, c.pkg+"."+c.ext)
 	info, err := os.Stat(specPath)
 	if refresh || err != nil || info.Size() == 0 {
 		if _, errOut, err := e.runner.Run(ctx, root, "curl", "-fsSL", c.url, "-o", specPath); err != nil {
 			return fmt.Errorf("fetch %s: %w (%s)", c.url, err, strings.TrimSpace(string(errOut)))
 		}
+	}
+	if fetchOnly {
+		return nil
 	}
 	pkgDir := filepath.Join(workDir, c.pkg)
 	if err := os.MkdirAll(pkgDir, 0o750); err != nil {

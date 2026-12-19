@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 	"github.com/gunawanwijaya/apic/internal/openapi"
 	"github.com/gunawanwijaya/apic/internal/wsdl"
 	"github.com/gunawanwijaya/apic/internal/yaml"
@@ -29,7 +30,7 @@ const (
 	OpClear      uint32 = 4
 )
 
-var errNeedRef = errors.New("need external resource")
+var errNeedRef = depgraph.ErrPending
 
 // ABIError matches the cross-repo ABI v2 structured error object.
 type ABIError struct {
@@ -61,6 +62,7 @@ type NormalizeRequest struct {
 	Files           map[string]string `json:"files,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
 	IncludeWebhooks *bool             `json:"include_webhooks,omitempty"`
+	Partial         bool              `json:"partial,omitempty"`
 }
 
 // ResumeRequest is the JSON payload for OpResume.
@@ -71,13 +73,15 @@ type ResumeRequest struct {
 }
 
 type normalizeData struct {
-	Status       string          `json:"status"`
-	Session      string          `json:"session,omitempty"`
-	Refs         []string        `json:"refs,omitempty"`
-	SourceFormat string          `json:"source_format,omitempty"`
-	Target       string          `json:"target,omitempty"`
-	Spec         json.RawMessage `json:"spec,omitempty"`
-	Warnings     []string        `json:"warnings,omitempty"`
+	Status       string           `json:"status"`
+	Session      string           `json:"session,omitempty"`
+	Refs         []string         `json:"refs,omitempty"`
+	SourceFormat string           `json:"source_format,omitempty"`
+	Target       string           `json:"target,omitempty"`
+	Spec         json.RawMessage  `json:"spec,omitempty"`
+	Partial      bool             `json:"partial,omitempty"`
+	Graph        *depgraph.Report `json:"graph,omitempty"`
+	Warnings     []string         `json:"warnings,omitempty"`
 }
 
 // DiffRequest is the JSON payload for OpDiff.
@@ -113,6 +117,7 @@ type normSession struct {
 	baseRef         string
 	filter          []string
 	includeWebhooks bool
+	partial         bool
 	resolved        map[string][]byte
 	failed          map[string]string
 	rounds          int
@@ -206,6 +211,7 @@ func (e *Engine) handleNormalize(input []byte) []byte {
 		baseRef:         strings.TrimSpace(req.BaseRef),
 		filter:          append([]string(nil), req.Filter...),
 		includeWebhooks: includeWebhooks,
+		partial:         req.Partial,
 		resolved:        normalizePreloadMap(req.Files),
 		failed:          make(map[string]string),
 	}
@@ -245,6 +251,7 @@ func (e *Engine) runSession(sess *normSession) []byte {
 	opts := openapi.UpgradeOptions{
 		Target:  sess.target,
 		BaseRef: sess.baseRef,
+		Partial: sess.partial,
 		Resolver: func(_ context.Context, target string) ([]byte, error) {
 			if body, ok := sess.resolved[target]; ok {
 				return body, nil
@@ -259,7 +266,8 @@ func (e *Engine) runSession(sess *normSession) []byte {
 		},
 	}
 
-	upgraded, err := openapi.UpgradeBytes(sess.rootJSON, opts)
+	result, err := openapi.UpgradeBytesWithReport(sess.rootJSON, opts)
+	upgraded := result.Spec
 	if err != nil {
 		if errors.Is(err, errNeedRef) && missingRef != "" {
 			sess.rounds++
@@ -312,6 +320,8 @@ func (e *Engine) runSession(sess *normSession) []byte {
 			SourceFormat: sess.sourceFormat,
 			Target:       targetVer,
 			Spec:         json.RawMessage(upgraded),
+			Partial:      result.Graph != nil,
+			Graph:        result.Graph,
 			Warnings:     []string{},
 		},
 	})

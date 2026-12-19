@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 	"github.com/gunawanwijaya/apic/internal/wsdl"
 	"github.com/gunawanwijaya/apic/internal/yaml"
 )
@@ -23,6 +24,16 @@ type UpgradeOptions struct {
 	BaseRef string
 	// Resolver loads all external $ref targets. Composite schemas fail closed when nil.
 	Resolver Resolver
+	// Partial enables opt-in partial compilation on missing external refs and
+	// emits a failure-only dependency graph alongside the valid pruned spec.
+	Partial bool
+}
+
+// UpgradeResult pairs canonical OpenAPI output bytes with an optional
+// failure-only dependency graph when UpgradeOptions.Partial pruned broken refs.
+type UpgradeResult struct {
+	Spec  []byte
+	Graph *depgraph.Report
 }
 
 // ParseStrict32 validates that raw is already an OpenAPI 3.2.x specification, bundles any
@@ -97,48 +108,62 @@ func ClampTarget(doc *Document, target string) error {
 	return nil
 }
 
-// UpgradeBytes rewrites a raw JSON or YAML specification (Swagger 2.0 or OpenAPI 3.0.x/3.1.x/3.2.x)
+// UpgradeBytes rewrites a raw JSON, YAML, WSDL 1.1, or XSD 1.0 specification
 // into canonical OpenAPI 3.2.1 JSON (or 3.1.1 when opts.Target == "3.1").
 func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
-	targetVer, err := normalizeTarget(opts.Target)
+	res, err := UpgradeBytesWithReport(raw, opts)
 	if err != nil {
 		return nil, err
 	}
+	return res.Spec, nil
+}
 
+// UpgradeBytesWithReport rewrites a specification into canonical OpenAPI JSON
+// and returns a failure-only dependency graph when opts.Partial prunes broken refs.
+func UpgradeBytesWithReport(raw []byte, opts UpgradeOptions) (UpgradeResult, error) {
+	targetVer, err := normalizeTarget(opts.Target)
+	if err != nil {
+		return UpgradeResult{}, err
+	}
+
+	var xmlGraph *depgraph.Report
 	if wsdl.IsXML(raw) {
 		var wRes wsdl.Resolver
 		if opts.Resolver != nil {
 			wRes = wsdl.Resolver(opts.Resolver)
 		}
-		oasJSON, err := wsdl.ConvertToOpenAPI(raw, wsdl.Options{
+		wres, err := wsdl.ConvertToOpenAPIWithReport(raw, wsdl.Options{
 			BaseRef:  opts.BaseRef,
 			Resolver: wRes,
+			Partial:  opts.Partial,
 		})
 		if err != nil {
-			return nil, err
+			return UpgradeResult{}, err
 		}
 		if targetVer == Version32 {
-			return oasJSON, nil
+			return UpgradeResult{Spec: wres.Spec, Graph: wres.Graph}, nil
 		}
-		raw = oasJSON
+		raw = wres.Spec
+		xmlGraph = wres.Graph
 	}
 
 	jsonBytes, err := yaml.ToJSON(raw)
 	if err != nil {
-		return nil, fmt.Errorf("decode spec: %w", err)
+		return UpgradeResult{}, fmt.Errorf("decode spec: %w", err)
 	}
 
 	rootAny, err := decodePreservingPropertyOrder(jsonBytes)
 	if err != nil {
-		return nil, fmt.Errorf("decode spec JSON: %w", err)
+		return UpgradeResult{}, fmt.Errorf("decode spec JSON: %w", err)
 	}
 	root, ok := rootAny.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("spec root must be a JSON/YAML object")
+		return UpgradeResult{}, fmt.Errorf("spec root must be a JSON/YAML object")
 	}
 
-	if err := bundleExternalRefs(root, opts); err != nil {
-		return nil, err
+	gb, err := bundleExternalRefs(root, opts)
+	if err != nil {
+		return UpgradeResult{}, err
 	}
 
 	swagVer, _ := root["swagger"].(string)
@@ -153,12 +178,17 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 	case strings.HasPrefix(strings.TrimSpace(oasVer), "3.1"), strings.HasPrefix(strings.TrimSpace(oasVer), "3.2"):
 		upgrade31To32(root)
 	case swagVer == "" && oasVer == "":
-		return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
+		return UpgradeResult{}, fmt.Errorf("missing 'openapi' or 'swagger' version field")
 	default:
 		if swagVer != "" {
-			return nil, fmt.Errorf("unsupported swagger version %q", swagVer)
+			return UpgradeResult{}, fmt.Errorf("unsupported swagger version %q", swagVer)
 		}
-		return nil, fmt.Errorf("unsupported openapi version %q", oasVer)
+		return UpgradeResult{}, fmt.Errorf("unsupported openapi version %q", oasVer)
+	}
+
+	graph := xmlGraph
+	if opts.Partial && gb != nil && gb.HasMissing() {
+		graph = pruneOpenAPIPartial(root, gb)
 	}
 
 	if targetVer == Version31 {
@@ -170,9 +200,9 @@ func UpgradeBytes(raw []byte, opts UpgradeOptions) ([]byte, error) {
 
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
-	return append(out, '\n'), nil
+	return UpgradeResult{Spec: append(out, '\n'), Graph: graph}, nil
 }
 
 func decodePreservingPropertyOrder(raw []byte) (any, error) {

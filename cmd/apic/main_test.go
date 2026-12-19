@@ -239,3 +239,36 @@ func TestFormatVersion(t *testing.T) {
 		t.Fatalf("unexpected fallback: %q", fallback)
 	}
 }
+
+func TestCLIConvertPartialAndGraph(t *testing.T) {
+	tmp := t.TempDir()
+	inPath := filepath.Join(tmp, "frag.xsd")
+	outPath := filepath.Join(tmp, "out.json")
+	graphPath := filepath.Join(tmp, "dag.json")
+	genPath := filepath.Join(tmp, "models_gen.go")
+
+	frag := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://ex.test/v2" xmlns:cmn="http://ex.test/cmn">
+  <xs:import namespace="http://ex.test/cmn" schemaLocation="Common.xsd"/>
+  <xs:complexType name="Broken"><xs:sequence><xs:element name="x" type="cmn:Money"/></xs:sequence></xs:complexType>
+  <xs:complexType name="Healthy"><xs:sequence><xs:element name="id" type="xs:string"/></xs:sequence></xs:complexType>
+</xs:schema>`
+	if err := os.WriteFile(inPath, []byte(frag), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"convert", "-to", "openapi@3.2", "-partial", "-in", inPath, "-out", outPath, "-graph", graphPath}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert -partial failed: code=%d stderr=%s", code, stderr.String())
+	}
+	graphBytes, err := os.ReadFile(graphPath)
+	if err != nil || !strings.Contains(string(graphBytes), `"Common.xsd"`) {
+		t.Fatalf("expected dag.json with Common.xsd, got err=%v body=%s", err, string(graphBytes))
+	}
+	if code := run([]string{"generate", "-in", outPath, "-out", genPath, "-pkg", "models", "-components", "none"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("generate -components none on partial XSD spec failed: code=%d stderr=%s", code, stderr.String())
+	}
+	genBytes, err := os.ReadFile(genPath)
+	if err != nil || !strings.Contains(string(genBytes), "type Healthy struct") {
+		t.Fatalf("expected Healthy struct in generated Go, got err=%v body=%s", err, string(genBytes))
+	}
+}

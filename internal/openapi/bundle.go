@@ -1,9 +1,12 @@
 package openapi
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/gunawanwijaya/apic/internal/depgraph"
 )
 
 const (
@@ -16,21 +19,25 @@ type refBundler struct {
 	root       map[string]any
 	isSwagger2 bool
 	resolver   Resolver
+	partial    bool
+	graph      *depgraph.Builder
 	docs       map[string]any
 	hoisted    map[string]string
 	usedNames  map[string]bool
 	rootLoc    docLocation
 }
 
-func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
+func bundleExternalRefs(root map[string]any, opts UpgradeOptions) (*depgraph.Builder, error) {
 	if !hasExternalRef(root) {
-		return nil
+		return nil, nil
 	}
 
 	b := &refBundler{
 		root:       root,
 		isSwagger2: strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
 		resolver:   opts.Resolver,
+		partial:    opts.Partial,
+		graph:      depgraph.New(),
 		docs:       make(map[string]any),
 		hoisted:    make(map[string]string),
 		usedNames:  make(map[string]bool),
@@ -50,23 +57,23 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 	b.seedExistingSchemaNames()
 
 	if err := b.bundleTopLevelSchemas(); err != nil {
-		return err
+		return nil, err
 	}
 
 	for _, k := range sortedAnyMapKeys(root) {
 		if k == "definitions" || k == "components" {
 			if err := b.walkContainer(k, root[k], b.rootLoc, nil, 0); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		val, err := b.walkNode(root[k], b.rootLoc, k == jsonDefsKey, nil, 0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		root[k] = val
 	}
-	return nil
+	return b.graph, nil
 }
 
 func hasExternalRef(v any) bool {
@@ -175,7 +182,11 @@ func (b *refBundler) bundleTopLevelSchemas() error {
 	for _, p := range pending {
 		targetNode, err := b.loadPointer(p.targetLoc, p.ptr)
 		if err != nil {
-			return err
+			if !b.partial || errors.Is(err, depgraph.ErrPending) {
+				return err
+			}
+			sc[p.name] = b.markMissingRef(p.targetLoc.key(), err.Error())
+			continue
 		}
 		cloned := deepCloneAny(targetNode)
 		bundled, err := b.walkNode(cloned, p.targetLoc, true, nil, 1)
@@ -309,7 +320,10 @@ func (b *refBundler) resolveExternalRef(
 		}
 		targetVal, err := b.loadPointer(targetLoc, ptr)
 		if err != nil {
-			return nil, err
+			if !b.partial || errors.Is(err, depgraph.ErrPending) {
+				return nil, err
+			}
+			return b.markMissingRef(targetLoc.key(), err.Error()), nil
 		}
 		bucket, prefix := b.schemaBucket()
 		name := b.allocSchemaName(targetLoc, ptr)
@@ -331,7 +345,10 @@ func (b *refBundler) resolveExternalRef(
 	}
 	targetVal, err := b.loadPointer(targetLoc, ptr)
 	if err != nil {
-		return nil, err
+		if !b.partial || errors.Is(err, depgraph.ErrPending) {
+			return nil, err
+		}
+		return b.markMissingRef(targetLoc.key(), err.Error()), nil
 	}
 	nextStack := cloneRefStack(inlineStack, canonKey)
 	cloned := deepCloneAny(targetVal)

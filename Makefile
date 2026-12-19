@@ -1,49 +1,72 @@
 .DEFAULT_GOAL := check
-.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test test cov bench fuzz stats examples corpus doctor hooks clean purge
+.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test test cov bench fuzz stats examples corpus seed doctor hooks clean purge ensure-exert
 
-SHELL       := /usr/bin/env bash
-.SHELLFLAGS := -eu -o pipefail -c
-TOOL        := .cache/exert/bin/tool
-APIC_BIN    := .cache/exert/bin/apic
-APIC_WASM   := .cache/exert/bin/apic.wasm
-TOOL_SRCS   := $(wildcard internal/exert/*.go)
-EXERT       := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/release/exert ] && echo ../exert/target/release/exert) || echo .cache/exert/bin/exert)
+SHELL         := /usr/bin/env bash
+.SHELLFLAGS   := -eu -o pipefail -c
+TOOL          := .cache/exert/bin/tool
+APIC_BIN      := .cache/exert/bin/apic
+APIC_WASM     := .cache/exert/bin/apic.wasm
+TOOL_SRCS     := $(wildcard internal/exert/*.go)
+EXERT_VERSION := v0.6.0
+EXERT_SHA256  := 3f539d6e777cf8a9b8781efa898094625304601d6df7204581d92276a341cff5
+EXERT_LOCAL   := .cache/exert/bin/exert
+EXERT         := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/release/exert ] && echo ../exert/target/release/exert) || echo $(EXERT_LOCAL))
+
+ensure-exert:
+	@if [ ! -x "$(EXERT)" ]; then \
+		mkdir -p .cache/exert/bin; \
+		os=$$(uname -s); arch=$$(uname -m); \
+		case "$$os:$$arch" in \
+			Linux:x86_64)  asset="exert-x86_64-unknown-linux-gnu"; sha="$(EXERT_SHA256)" ;; \
+			Linux:aarch64) asset="exert-aarch64-unknown-linux-gnu"; sha="" ;; \
+			Darwin:arm64)  asset="exert-aarch64-apple-darwin"; sha="" ;; \
+			Darwin:x86_64) asset="exert-x86_64-apple-darwin"; sha="" ;; \
+			*) echo "unsupported platform $$os/$$arch for exert bootstrap; install exert on PATH" >&2; exit 1 ;; \
+		esac; \
+		echo "bootstrapping exert $(EXERT_VERSION) ($$asset)..."; \
+		curl -fsSL "https://github.com/gunawanwijaya/exert/releases/download/$(EXERT_VERSION)/$$asset" -o "$(EXERT_LOCAL)"; \
+		if [ -n "$$sha" ]; then echo "$$sha  $(EXERT_LOCAL)" | sha256sum -c -; fi; \
+		chmod +x "$(EXERT_LOCAL)"; \
+	fi
 
 .cache/exert/bin/tool: $(TOOL_SRCS)
 	@mkdir -p .cache/exert/bin
 	@go build -o .cache/exert/bin/tool ./internal/exert
 
-validate:
+validate: ensure-exert
 	@$(EXERT) -n
 
-check:
+check: ensure-exert
 	@$(EXERT) -j 0 -s dev -e fast_verify
 
-pre-commit:
+pre-commit: ensure-exert
 	@$(EXERT) -j 0 -s dev -e pre_commit
 
 pre-release: pre-commit cov examples wasm-test corpus
 
-test:
+test: ensure-exert
 	@$(EXERT) x04.unit_race
 
-cov:
+cov: ensure-exert
 	@$(EXERT) x04.cov
 
-examples:
+examples: ensure-exert
 	@$(EXERT) x04.examples
 
-wasm-size:
+wasm-size: ensure-exert
 	@$(EXERT) x03.wasm_size
 
-wasm-test:
+wasm-test: ensure-exert
 	@$(EXERT) x04.wasm_node
 
-fuzz:
+fuzz: ensure-exert
 	@$(EXERT) x04.fuzz
 
-corpus:
+corpus: ensure-exert
 	@$(EXERT) x04.corpus
+
+seed: $(TOOL)
+	@$(TOOL) corpus -fetch-only all
 
 build:
 	@mkdir -p .cache/exert/bin
