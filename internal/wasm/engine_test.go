@@ -1,0 +1,298 @@
+package wasm
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func decodeEnv(t *testing.T, raw []byte) (map[string]any, []ABIError) {
+	t.Helper()
+	var parsed struct {
+		Data   map[string]any `json:"data"`
+		Errors []ABIError     `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("invalid JSON envelope: %v\n%s", err, string(raw))
+	}
+	if (parsed.Data == nil) == (len(parsed.Errors) == 0) {
+		t.Fatalf("envelope must contain data XOR errors: %s", string(raw))
+	}
+	return parsed.Data, parsed.Errors
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestVersionAndUnknownOpcode(t *testing.T) {
+	e := NewEngine("")
+	data, errs := decodeEnv(t, e.Call(OpABIVersion, nil))
+	if len(errs) != 0 || data["abi"].(float64) != 2 || data["target"] != "3.2.1" || data["version"] != "dev" {
+		t.Fatalf("unexpected version payload: data=%v errs=%v", data, errs)
+	}
+
+	_, errs = decodeEnv(t, e.Call(99, nil))
+	if len(errs) != 1 || errs[0].Code != "E_UNKNOWN_OPCODE" {
+		t.Fatalf("expected E_UNKNOWN_OPCODE, got %v", errs)
+	}
+
+	_, errs = decodeEnv(t, ErrorEnvelope("E_TEST", "boom"))
+	if len(errs) != 1 || errs[0].Code != "E_TEST" {
+		t.Fatalf("unexpected ErrorEnvelope: %v", errs)
+	}
+}
+
+func TestNormalizeSwaggerAndClampAndFilter(t *testing.T) {
+	e := NewEngine("0.7.2")
+	swagger2 := `swagger: "2.0"
+info:
+  title: Pets
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+  /users:
+    get:
+      operationId: listUsers
+      responses:
+        "200":
+          description: ok
+`
+	data, errs := decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input: swagger2,
+	})))
+	if len(errs) != 0 || data["status"] != "done" || data["source_format"] != "swagger@2.0" || data["target"] != "3.2.1" {
+		t.Fatalf("unexpected swagger normalize: data=%v errs=%v", data, errs)
+	}
+	spec := data["spec"].(map[string]any)
+	if spec["openapi"] != "3.2.1" {
+		t.Fatalf("expected 3.2.1, got %v", spec["openapi"])
+	}
+
+	// Target 3.1 clamp + method filter
+	incWebhooks := false
+	data, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input:           swagger2,
+		Target:          "3.1",
+		Filter:          []string{"listPets"},
+		IncludeWebhooks: &incWebhooks,
+	})))
+	if len(errs) != 0 || data["target"] != "3.1.1" {
+		t.Fatalf("unexpected filtered normalize: data=%v errs=%v", data, errs)
+	}
+	spec = data["spec"].(map[string]any)
+	paths := spec["paths"].(map[string]any)
+	if len(paths) != 1 || paths["/pets"] == nil {
+		t.Fatalf("expected only /pets after filter, got %v", paths)
+	}
+
+	// Filter error on unknown operationId
+	_, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input:  swagger2,
+		Filter: []string{"doesNotExist"},
+	})))
+	if len(errs) != 1 || errs[0].Code != "E_FILTER_FAILED" {
+		t.Fatalf("expected E_FILTER_FAILED, got %v", errs)
+	}
+
+	// Input validation errors
+	for _, raw := range [][]byte{[]byte("{"), mustJSON(t, NormalizeRequest{}), mustJSON(t, NormalizeRequest{Input: ":\n  - [\n"})} {
+		_, errs = decodeEnv(t, e.Call(OpNormalize, raw))
+		if len(errs) != 1 {
+			t.Fatalf("expected error for %q, got %v", string(raw), errs)
+		}
+	}
+}
+
+func TestNormalizeVirtualFilesAndRemoteNeedResume(t *testing.T) {
+	e := NewEngine("0.7.2")
+
+	// Virtual multi-file bundle
+	vSpec := `openapi: 3.0.3
+info:
+  title: Multi
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      operationId: listItems
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: ./defs/item.yaml
+`
+	data, errs := decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input: vSpec,
+		Files: map[string]string{
+			"./defs/item.yaml": "type: object\nproperties:\n  id:\n    type: string\n",
+			"../ignored.yaml":  "type: string\n",
+		},
+	})))
+	if len(errs) != 0 || data["status"] != "done" || data["source_format"] != "openapi@3.0" {
+		t.Fatalf("virtual normalize failed: data=%v errs=%v", data, errs)
+	}
+
+	// Transitive 2-hop remote $ref coroutine: root -> a.yaml -> b.yaml
+	remoteRoot := `openapi: 3.1.0
+info:
+  title: Remote
+  version: 1.0.0
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: https://example.test/a.yaml
+`
+	data, errs = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{
+		Input: remoteRoot,
+	})))
+	if len(errs) != 0 || data["status"] != "need" {
+		t.Fatalf("expected need status, got data=%v errs=%v", data, errs)
+	}
+	sessID := data["session"].(string)
+	urls := data["urls"].([]any)
+	if len(urls) != 1 || urls[0] != "https://example.test/a.yaml" {
+		t.Fatalf("unexpected first need urls: %v", urls)
+	}
+
+	// Hop 1 -> needs relative b.yaml resolved against a.yaml
+	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session: sessID,
+		Fetched: map[string]string{
+			"https://example.test/a.yaml": "type: object\nproperties:\n  sub:\n    $ref: ./b.yaml\n",
+		},
+	})))
+	if len(errs) != 0 || data["status"] != "need" {
+		t.Fatalf("expected second need status, got data=%v errs=%v", data, errs)
+	}
+	urls = data["urls"].([]any)
+	if len(urls) != 1 || urls[0] != "https://example.test/b.yaml" {
+		t.Fatalf("unexpected second need urls: %v", urls)
+	}
+
+	// Hop 2 -> done and session cleaned up
+	data, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session: sessID,
+		Fetched: map[string]string{
+			"https://example.test/b.yaml": "type: string\n",
+		},
+	})))
+	if len(errs) != 0 || data["status"] != "done" || data["source_format"] != "openapi@3.1" {
+		t.Fatalf("expected done after second resume, got data=%v errs=%v", data, errs)
+	}
+
+	// Completed session is removed
+	_, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{Session: sessID})))
+	if len(errs) != 1 || errs[0].Code != "E_SESSION_NOT_FOUND" {
+		t.Fatalf("expected E_SESSION_NOT_FOUND, got %v", errs)
+	}
+
+	// Host fetch failure terminates session cleanly
+	data, _ = decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{Input: remoteRoot})))
+	failSess := data["session"].(string)
+	_, errs = decodeEnv(t, e.Call(OpResume, mustJSON(t, ResumeRequest{
+		Session: failSess,
+		Failed:  map[string]string{"https://example.test/a.yaml": "HTTP 403"},
+	})))
+	if len(errs) != 1 || errs[0].Code != "E_NORMALIZE_FAILED" || !strings.Contains(errs[0].Message, "HTTP 403") {
+		t.Fatalf("expected host fetch error, got %v", errs)
+	}
+
+	// Session cap eviction (> maxSessions) and OpClear
+	var ids []string
+	for range maxSessions + 1 {
+		d, _ := decodeEnv(t, e.Call(OpNormalize, mustJSON(t, NormalizeRequest{Input: remoteRoot})))
+		ids = append(ids, d["session"].(string))
+	}
+	if len(e.sessions) != maxSessions {
+		t.Fatalf("expected %d active sessions after eviction, got %d", maxSessions, len(e.sessions))
+	}
+	data, _ = decodeEnv(t, e.Call(OpClear, mustJSON(t, ClearRequest{Session: ids[1]})))
+	if data["cleared"].(float64) != 1 || data["active"].(float64) != float64(maxSessions-1) {
+		t.Fatalf("unexpected single clear: %v", data)
+	}
+	data, _ = decodeEnv(t, e.Call(OpClear, nil))
+	if data["active"].(float64) != 0 {
+		t.Fatalf("expected 0 active sessions after clear all: %v", data)
+	}
+
+	// Bad JSON on resume & clear
+	_, errs = decodeEnv(t, e.Call(OpResume, []byte("{")))
+	if len(errs) != 1 || errs[0].Code != "E_INVALID_INPUT" {
+		t.Fatalf("expected E_INVALID_INPUT on resume, got %v", errs)
+	}
+	_, errs = decodeEnv(t, e.Call(OpClear, []byte("{")))
+	if len(errs) != 1 || errs[0].Code != "E_INVALID_INPUT" {
+		t.Fatalf("expected E_INVALID_INPUT on clear, got %v", errs)
+	}
+}
+
+func TestDiffOpcode(t *testing.T) {
+	e := NewEngine("0.7.2")
+	base := `openapi: 3.2.1
+info:
+  title: API
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
+`
+	head := `openapi: 3.2.1
+info:
+  title: API
+  version: 2.0.0
+paths:
+  /animals:
+    get:
+      operationId: listAnimals
+      responses:
+        "200":
+          description: ok
+`
+	data, errs := decodeEnv(t, e.Call(OpDiff, mustJSON(t, DiffRequest{Base: base, Head: head})))
+	if len(errs) != 0 || data["has_breaking"] != true || data["breaking_count"].(float64) < 1 {
+		t.Fatalf("expected breaking diff, got data=%v errs=%v", data, errs)
+	}
+
+	// Identical diff -> 0 breaking
+	data, errs = decodeEnv(t, e.Call(OpDiff, mustJSON(t, DiffRequest{Base: base, Head: base})))
+	if len(errs) != 0 || data["has_breaking"] != false || data["breaking_count"].(float64) != 0 {
+		t.Fatalf("expected clean diff, got data=%v errs=%v", data, errs)
+	}
+
+	// Error paths
+	for _, raw := range [][]byte{
+		[]byte("{"),
+		mustJSON(t, DiffRequest{Base: "", Head: head}),
+		mustJSON(t, DiffRequest{Base: "not_openapi: true", Head: head}),
+		mustJSON(t, DiffRequest{Base: base, Head: "not_openapi: true"}),
+	} {
+		_, errs = decodeEnv(t, e.Call(OpDiff, raw))
+		if len(errs) != 1 {
+			t.Fatalf("expected diff error for %q, got %v", string(raw), errs)
+		}
+	}
+}

@@ -20,6 +20,8 @@ type UpgradeOptions struct {
 	BaseURL string
 	// RemoteFetcher resolves http:// and https:// external $ref documents when non-nil.
 	RemoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+	// LocalFetcher resolves relative virtual external $ref paths without OS filesystem access when non-nil.
+	LocalFetcher func(relPath string) ([]byte, error)
 	// CacheDir optionally caches fetched remote $ref bodies by URL SHA-256 on disk.
 	CacheDir string
 	// RefreshCache bypasses cached remote $ref bodies and overwrites them on fetch.

@@ -97,10 +97,10 @@ jobs:
           echo "${EXERT_SHA256}  .cache/exert/bin/exert" | sha256sum -c -
           chmod +x .cache/exert/bin/exert
 
-      - name: Validate .exert.jsonl and run static gates (x01, x06, x07, vet)
+      - name: Validate .exert.jsonl and run static gates (x01, x02, x06, x07, vet)
         run: |
           .cache/exert/bin/exert -n
-          .cache/exert/bin/exert -j 0 x01.deps_and_loc x06.pinned_actions x07.clean_root
+          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x06.pinned_actions x07.clean_root
           go vet ./...
 
       - name: Run golangci-lint
@@ -123,6 +123,10 @@ jobs:
           go-version-file: "go.mod"
           cache: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
       - name: Install verified exert binary
         run: |
           mkdir -p .cache/exert/bin
@@ -139,9 +143,9 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Run race tests, coverage, examples & fuzz gates via exert
+      - name: Run race tests, coverage, examples, WASM & fuzz gates via exert
         run: |
-          .cache/exert/bin/exert -j 0 x01.deps_and_loc x04.unit_race x04.cov x04.examples x04.fuzz x03.wasm_size
+          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x04.unit_race x04.cov x04.examples x04.wasm_node x04.fuzz
 
       - name: Build & smoke-test apic CLI binary
         run: |

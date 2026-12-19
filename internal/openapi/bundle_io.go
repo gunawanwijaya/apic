@@ -71,6 +71,13 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 		}
 		return docLocation{external: true, isRemote: true, uri: resolved.String()}, ptr, nil
 	}
+	if b.localFetcher != nil {
+		rel, err := resolveVirtualRefPath(curr.dir, target, ref)
+		if err != nil {
+			return docLocation{}, "", err
+		}
+		return docLocation{external: true, filePath: rel, dir: path.Dir(rel)}, ptr, nil
+	}
 	if curr.dir == "" {
 		return docLocation{}, "", fmt.Errorf("external $ref %q requires BaseDir", ref)
 	}
@@ -79,6 +86,21 @@ func (b *refBundler) parseRef(curr docLocation, ref string) (docLocation, string
 		return docLocation{}, "", err
 	}
 	return docLocation{external: true, filePath: abs, dir: filepath.Dir(abs)}, ptr, nil
+}
+
+func resolveVirtualRefPath(currDir, target, ref string) (string, error) {
+	if strings.HasPrefix(target, "/") || strings.Contains(target, "\\") {
+		return "", fmt.Errorf("external $ref %q escapes virtual root", ref)
+	}
+	base := currDir
+	if base == "" {
+		base = "."
+	}
+	joined := path.Clean(path.Join(base, target))
+	if joined == "." || joined == ".." || strings.HasPrefix(joined, "../") || strings.HasPrefix(joined, "/") {
+		return "", fmt.Errorf("external $ref %q escapes virtual root", ref)
+	}
+	return joined, nil
 }
 
 func isWithinBaseDir(baseDir, targetPath string) bool {
@@ -195,6 +217,14 @@ func (b *refBundler) loadDocument(loc docLocation) (any, error) {
 		raw, err = b.loadRemoteBytes(loc.uri)
 		if err != nil {
 			return nil, err
+		}
+	} else if b.localFetcher != nil {
+		raw, err = b.localFetcher(loc.filePath)
+		if err != nil {
+			return nil, fmt.Errorf("read external $ref %q: %w", loc.filePath, err)
+		}
+		if len(raw) > maxBundleFileSize {
+			return nil, fmt.Errorf("external $ref %q exceeds max size (%d bytes)", loc.filePath, maxBundleFileSize)
 		}
 	} else {
 		raw, err = readFileBounded(loc.filePath, maxBundleFileSize)

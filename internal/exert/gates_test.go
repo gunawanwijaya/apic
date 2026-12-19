@@ -89,3 +89,63 @@ func TestExamplesAndCorpusGates(t *testing.T) {
 		t.Fatalf("corpus expected fail on vet error, got %d", code)
 	}
 }
+
+func TestX02WasmPurity(t *testing.T) {
+	dir, goroot := writeSampleRepo(t)
+	e, r, out, errBuf := newTestEnv(dir, goroot)
+	key := "env GOOS=wasip1 GOARCH=wasm go list -f {{range .Deps}}{{.}}\n{{end}} ./cmd/apic"
+	r.outputs[key] = struct {
+		out, errOut []byte
+		err         error
+	}{out: []byte("encoding/json\ngithub.com/gunawanwijaya/apic/internal/openapi\ngithub.com/gunawanwijaya/apic/internal/wasm\n")}
+	if code := e.run([]string{"x02"}); code != 0 || !strings.Contains(out.String(), "pure") {
+		t.Fatalf("x02 expected pass: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	r.outputs[key] = struct {
+		out, errOut []byte
+		err         error
+	}{out: []byte("net/http\ngithub.com/gunawanwijaya/apic/internal/backend/golang\n")}
+	errBuf.Reset()
+	if code := e.run([]string{"x02"}); code != 1 || !strings.Contains(errBuf.String(), "net/http") {
+		t.Fatalf("x02 expected fail on forbidden dep: code=%d err=%q", code, errBuf.String())
+	}
+}
+
+func TestX03WasmSize(t *testing.T) {
+	dir, goroot := writeSampleRepo(t)
+	e, r, out, errBuf := newTestEnv(dir, goroot)
+
+	wasmRel := filepath.Join(".cache", "exert", "bin", "apic.wasm")
+	wasmAbs := filepath.Join(dir, wasmRel)
+	if err := os.MkdirAll(filepath.Dir(wasmAbs), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wasmAbs, []byte(strings.Repeat("wasm-payload-", 128)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := e.run([]string{"x03"}); code != 0 || !strings.Contains(out.String(), "apic.wasm ok") {
+		t.Fatalf("x03 expected pass: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	errBuf.Reset()
+	if code := e.run([]string{"x03", "-max-raw=10"}); code != 1 || !strings.Contains(errBuf.String(), "raw wasm size") {
+		t.Fatalf("x03 expected raw budget fail: code=%d err=%q", code, errBuf.String())
+	}
+
+	errBuf.Reset()
+	if code := e.run([]string{"x03", "-max-gzip=5"}); code != 1 || !strings.Contains(errBuf.String(), "gzip-9 wasm size") {
+		t.Fatalf("x03 expected gzip budget fail: code=%d err=%q", code, errBuf.String())
+	}
+
+	buildKey := "env GOOS=wasip1 GOARCH=wasm go build -trimpath -ldflags=-s -w -buildmode=c-shared -o " + wasmRel + " ./cmd/apic"
+	r.outputs[buildKey] = struct {
+		out, errOut []byte
+		err         error
+	}{err: errors.New("compile error")}
+	errBuf.Reset()
+	if code := e.run([]string{"x03"}); code != 1 || !strings.Contains(errBuf.String(), "wasm build failed") {
+		t.Fatalf("x03 expected build error: code=%d err=%q", code, errBuf.String())
+	}
+}

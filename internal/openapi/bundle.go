@@ -17,6 +17,7 @@ type refBundler struct {
 	root          map[string]any
 	isSwagger2    bool
 	remoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+	localFetcher  func(relPath string) ([]byte, error)
 	cacheDir      string
 	refreshCache  bool
 	docs          map[string]any
@@ -34,6 +35,7 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 		root:          root,
 		isSwagger2:    strings.HasPrefix(strings.TrimSpace(asStr(root["swagger"])), "2."),
 		remoteFetcher: opts.RemoteFetcher,
+		localFetcher:  opts.LocalFetcher,
 		cacheDir:      strings.TrimSpace(opts.CacheDir),
 		refreshCache:  opts.RefreshCache,
 		docs:          make(map[string]any),
@@ -43,6 +45,8 @@ func bundleExternalRefs(root map[string]any, opts UpgradeOptions) error {
 
 	if opts.BaseURL != "" {
 		b.rootLoc = docLocation{isRemote: true, uri: opts.BaseURL}
+	} else if opts.LocalFetcher != nil {
+		b.rootLoc = docLocation{dir: "."}
 	} else if opts.BaseDir != "" {
 		absDir, err := filepath.Abs(filepath.Clean(opts.BaseDir))
 		if err != nil {

@@ -172,6 +172,10 @@ func (e *env) run(args []string) int {
 		return e.runFuzz(args[1:])
 	case "all", "stats":
 		return e.runAll(args[1:])
+	case "x02":
+		return e.runX02(args[1:])
+	case "x03":
+		return e.runX03(args[1:])
 	case "x06":
 		return e.runX06(args[1:])
 	case "x07":
@@ -328,6 +332,8 @@ func (e *env) usage() {
   rig bench      [-dir=.] [-in=file|-] [-pkgs=...] [-timeout=60s] [-sort=ns|bytes|allocs] [-save=file] [-baseline=file] [-max-regress=0]
   rig fuzz       [-dir=.] [-time=5s] [-timeout=25s] [-failfast=true] [-list]
   rig all        [-dir=.] [-pkgs=...] [-failfast=true] [-timeout=60s] [-warn-loc=450] [-warn-cover=80] [-min-total=0] [-out=table|md|log|json] [-fail-on-warn]
+  rig x02        [-dir=.]
+  rig x03        [-dir=.] [-wasm=.cache/exert/bin/apic.wasm] [-max-raw=6815744] [-max-gzip=1887437]
   rig x06        [-dir=.]
   rig x07        [-dir=.]
   rig examples   [-dir=.]

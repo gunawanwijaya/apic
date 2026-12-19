@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"flag"
@@ -314,4 +316,100 @@ func (e *env) verifyCorpusGoMod(ctx context.Context, pkgDir, pkg string) error {
 		}
 	}
 	return nil
+}
+
+func (e *env) runX02(args []string) int {
+	fs := flag.NewFlagSet("x02", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	opts := bindOutputFlags(fs, e.dir)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx := context.Background()
+	out, errOut, err := e.runner.Run(ctx, opts.dir, "env", "GOOS=wasip1", "GOARCH=wasm", "go", "list", "-f", "{{range .Deps}}{{.}}\n{{end}}", "./cmd/apic")
+	if err != nil {
+		fmt.Fprintf(e.stderr, "x02: go list wasm deps failed: %v\n%s\n", err, string(errOut))
+		return 1
+	}
+	forbidden := []string{
+		"net/http",
+		"os/exec",
+		"github.com/gunawanwijaya/apic/internal/backend/golang",
+		"github.com/gunawanwijaya/apic/internal/exert",
+	}
+	var bad []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		dep := strings.TrimSpace(line)
+		for _, f := range forbidden {
+			if dep == f || strings.HasPrefix(dep, f+"/") {
+				bad = append(bad, dep)
+			}
+		}
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		fmt.Fprintf(e.stderr, "x02: forbidden WASM deps: %s\n", strings.Join(bad, ", "))
+		return 1
+	}
+	fmt.Fprintln(e.stdout, "x02: apic wasip1 dependency graph is pure (0 net/http, 0 os/exec, 0 backend/golang)")
+	return 0
+}
+
+func (e *env) runX03(args []string) int {
+	fs := flag.NewFlagSet("x03", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	opts := bindOutputFlags(fs, e.dir)
+	outRel := fs.String("wasm", filepath.Join(".cache", "exert", "bin", "apic.wasm"), "Output wasm artifact path")
+	maxRaw := fs.Int64("max-raw", 6815744, "Maximum allowed raw wasm size in bytes (6.5 MiB)")
+	maxGzip := fs.Int64("max-gzip", 1887437, "Maximum allowed gzip-9 wasm size in bytes (1.8 MiB)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	outAbs := *outRel
+	if !filepath.IsAbs(outAbs) {
+		outAbs = filepath.Join(opts.dir, outAbs)
+	}
+	if err := os.MkdirAll(filepath.Dir(outAbs), 0o750); err != nil {
+		fmt.Fprintf(e.stderr, "x03: mkdir wasm out dir: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	if _, errOut, err := e.runner.Run(
+		ctx, opts.dir, "env", "GOOS=wasip1", "GOARCH=wasm",
+		"go", "build", "-trimpath", "-ldflags=-s -w", "-buildmode=c-shared", "-o", *outRel, "./cmd/apic",
+	); err != nil {
+		fmt.Fprintf(e.stderr, "x03: wasm build failed: %v\n%s\n", err, string(errOut))
+		return 1
+	}
+	raw, err := os.ReadFile(outAbs)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "x03: read wasm artifact: %v\n", err)
+		return 1
+	}
+	var gzBuf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "x03: init gzip: %v\n", err)
+		return 1
+	}
+	if _, err := gz.Write(raw); err != nil {
+		fmt.Fprintf(e.stderr, "x03: gzip write: %v\n", err)
+		return 1
+	}
+	if err := gz.Close(); err != nil {
+		fmt.Fprintf(e.stderr, "x03: gzip close: %v\n", err)
+		return 1
+	}
+	rawSize := int64(len(raw))
+	gzSize := int64(gzBuf.Len())
+	if *maxRaw > 0 && rawSize > *maxRaw {
+		fmt.Fprintf(e.stderr, "x03: raw wasm size %d B exceeds ceiling %d B\n", rawSize, *maxRaw)
+		return 1
+	}
+	if *maxGzip > 0 && gzSize > *maxGzip {
+		fmt.Fprintf(e.stderr, "x03: gzip-9 wasm size %d B exceeds ceiling %d B\n", gzSize, *maxGzip)
+		return 1
+	}
+	fmt.Fprintf(e.stdout, "x03: apic.wasm ok (raw=%d B <= %d B, gzip9=%d B <= %d B)\n", rawSize, *maxRaw, gzSize, *maxGzip)
+	return 0
 }
