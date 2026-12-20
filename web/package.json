@@ -5,10 +5,15 @@
   "scripts": {
     "lint": "biome check --error-on-warnings .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test tests/*.test.mjs inspector/tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs inspector/tests/*.test.mjs",
+    "build": "node inspector/build.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
-    "typescript": "^5.8.0"
+    "typescript": "^5.8.0",
+    "esbuild": "~0.28.2"
+  },
+  "dependencies": {
+    "lmnop": "^0.6.0"
   }
 }
