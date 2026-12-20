@@ -71,9 +71,7 @@ web-cdp: ensure-exert
 	$(EXERT_RUN) x04.web_cdp
 
 web-serve: web-build wasm
-	@ln -sfn ../../bin/apic.wasm .cache/exert/bundle/inspector/apic.wasm
-	@echo "Serving apic Inspector at http://127.0.0.1:8080/"
-	@node -e 'import("node:http").then(({createServer})=>import("node:fs").then(fs=>import("node:path").then(p=>{const root=p.resolve(".cache/exert/bundle/inspector");const m={".html":"text/html;charset=utf-8",".js":"text/javascript;charset=utf-8",".css":"text/css;charset=utf-8",".wasm":"application/wasm"};createServer((req,res)=>{const rel=(req.url||"/").split("?")[0]==="/"?"index.html":(req.url||"/").split("?")[0].slice(1);const f=p.resolve(root,rel);if(p.relative(root,f).startsWith("..")||!fs.existsSync(f)){res.writeHead(404);res.end();return;}res.writeHead(200,{"Content-Type":m[p.extname(f)]||"application/octet-stream"});fs.createReadStream(f).pipe(res);}).listen(8080,"127.0.0.1");})))'
+	@node web/inspector/serve.mjs --port 8080
 
 fuzz: ensure-exert
 	$(EXERT_RUN) x04.fuzz

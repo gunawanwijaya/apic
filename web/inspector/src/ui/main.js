@@ -6,11 +6,20 @@ import { batch, effect } from "lmnop/op/signal";
 import { createInspectorClient } from "./client.js";
 import { DEMO_SPEC_NAME, DEMO_SPEC_TEXT } from "./demo.js";
 import { icon } from "./icons.js";
-import { mountOptionsDrawer } from "./options.js";
+import { mountMorePopover } from "./more.js";
 import { mountComposerPane } from "./panes/composer.js";
 import { mountContractPane } from "./panes/contract.js";
 import { mountExplorerPane } from "./panes/explorer.js";
-import { applyDensity, applyTheme, showToast, store } from "./state.js";
+import {
+  applyDensity,
+  applyTheme,
+  cycleTheme,
+  persistPrefs,
+  resetActiveSpecState,
+  showToast,
+  store,
+  toggleDensity,
+} from "./state.js";
 
 applyTheme(store.theme);
 applyDensity(store.density);
@@ -51,11 +60,17 @@ async function applyCompileResult(res) {
 
   if (res.status === "ok" || res.status === "partial") {
     await refreshExplorer();
-    if (!store.selectedKey) {
+    const stillExists =
+      store.selectedKey && store.explorerRows.some((r) => r.key === store.selectedKey);
+    if (!stillExists) {
       const firstOp = store.explorerRows.find(
         (r) => r.refKind === "operation" || r.refKind === "webhook",
       );
       if (firstOp) await selectRow(firstOp);
+      else {
+        store.selectedKey = "";
+        store.selectedDetail = null;
+      }
     }
   } else {
     store.explorerRows = [];
@@ -83,6 +98,8 @@ async function selectRow(row) {
     store.selectedDetail = detail;
     if (detail?.data?.responses?.length) {
       store.openOutcome = detail.data.responses[0].status;
+    } else {
+      store.openOutcome = "";
     }
     if (detail?.kind === "operation" || detail?.kind === "webhook") {
       store.bodyText = detail.data?.requestSampleText || "";
@@ -101,14 +118,28 @@ async function evaluateDraft() {
   if (!detail || (detail.kind !== "operation" && detail.kind !== "webhook")) return;
   const seq = ++evalSeq;
   const draftBody = store.bodyText;
+  const authVal = store.authValue.trim();
   const authScheme = detail.data?.securitySchemes?.[0];
+  const schemeLow = String(authScheme?.scheme || "").toLowerCase();
+
   const authHeader =
-    authScheme && store.authValue.trim()
-      ? authScheme.type === "http" && authScheme.scheme === "bearer"
-        ? { name: "Authorization", value: `Bearer ${store.authValue.trim()}` }
-        : authScheme.in === "header" && authScheme.paramName
-          ? { name: authScheme.paramName, value: store.authValue.trim() }
-          : null
+    authScheme && authVal
+      ? authScheme.type === "http" && schemeLow === "bearer"
+        ? { name: "Authorization", value: `Bearer ${authVal}` }
+        : authScheme.type === "http" && schemeLow === "basic"
+          ? { name: "Authorization", value: `Basic ${authVal}` }
+          : authScheme.in === "header" && authScheme.paramName
+            ? { name: authScheme.paramName, value: authVal }
+            : null
+      : null;
+
+  const authQuery =
+    authScheme &&
+    authVal &&
+    authScheme.type === "apiKey" &&
+    authScheme.in === "query" &&
+    authScheme.paramName
+      ? { name: authScheme.paramName, value: authVal }
       : null;
 
   const out = await client.send("evaluateComposer", {
@@ -119,6 +150,7 @@ async function evaluateDraft() {
     params: store.paramValues,
     authValue: store.authValue,
     authHeader,
+    authQuery,
     serverUrl: detail.data?.serverUrl || "",
   });
   if (seq !== evalSeq) return;
@@ -127,6 +159,26 @@ async function evaluateDraft() {
     store.validation = out.validation;
     store.snippets = out.snippets;
   });
+}
+
+/** @param {string} entry */
+async function switchEntry(entry) {
+  if (!entry) return;
+  store.busy = true;
+  try {
+    resetActiveSpecState(false);
+    const res = await client.send("loadEntry", {
+      entryPath: entry,
+      target: store.target,
+      mode: store.mode,
+    });
+    await applyCompileResult(res);
+  } catch (err) {
+    store.busy = false;
+    store.status = "error";
+    store.error = err instanceof Error ? err.message : String(err);
+    showToast(store.error, "err");
+  }
 }
 
 /** @param {FileList} fileList */
@@ -183,9 +235,8 @@ async function handleFiles(fileList) {
         pickEntry(store.files.map((f) => f.path));
 
     if (entry) {
-      if (entry !== store.entryPath) {
-        store.selectedKey = "";
-        store.selectedDetail = null;
+      if (!isHealing && entry !== store.entryPath) {
+        resetActiveSpecState(false);
       }
       const mode = isHealing && store.status === "partial" ? "partial" : store.mode;
       const res = await client.send("loadEntry", { entryPath: entry, target: store.target, mode });
@@ -207,7 +258,7 @@ async function handleFiles(fileList) {
 async function loadDemo() {
   store.busy = true;
   try {
-    store.selectedKey = "";
+    resetActiveSpecState(false);
     const res = await client.send("loadText", {
       filename: DEMO_SPEC_NAME,
       text: DEMO_SPEC_TEXT,
@@ -224,12 +275,46 @@ async function loadDemo() {
   }
 }
 
-const options = mountOptionsDrawer({
+async function recompileActive() {
+  if (!store.entryPath) return;
+  store.busy = true;
+  try {
+    const res = await client.send("loadEntry", {
+      entryPath: store.entryPath,
+      target: store.target,
+      mode: store.mode,
+    });
+    await applyCompileResult(res);
+  } catch (err) {
+    store.busy = false;
+    showToast(err instanceof Error ? err.message : String(err), "err");
+  }
+}
+
+const moreBtn = lmn(
+  "button",
+  {
+    type: "button",
+    class: "ghost-btn icon-btn",
+    "aria-label": "More actions",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    title: "More actions",
+    do: ({ on }) =>
+      on("click", () => {
+        store.moreOpen = !store.moreOpen;
+      }),
+  },
+  icon("more", 15),
+);
+
+const more = mountMorePopover({
+  triggerEl: moreBtn,
   onUploadFiles: (files) => void handleFiles(files),
   onFetchUrl: async (url, cfg) => {
     store.busy = true;
     try {
-      store.selectedKey = "";
+      resetActiveSpecState(false);
       const res = await client.send("loadUrl", {
         url,
         allowHttp: cfg.allowHttp,
@@ -240,22 +325,7 @@ const options = mountOptionsDrawer({
       const st = await client.send("getState");
       store.files = st.files || [];
       await applyCompileResult(res);
-      store.optionsOpen = false;
-    } catch (err) {
-      store.busy = false;
-      showToast(err instanceof Error ? err.message : String(err), "err");
-    }
-  },
-  onRecompile: async () => {
-    if (!store.entryPath) return;
-    store.busy = true;
-    try {
-      const res = await client.send("loadEntry", {
-        entryPath: store.entryPath,
-        target: store.target,
-        mode: store.mode,
-      });
-      await applyCompileResult(res);
+      store.moreOpen = false;
     } catch (err) {
       store.busy = false;
       showToast(err instanceof Error ? err.message : String(err), "err");
@@ -268,8 +338,17 @@ const options = mountOptionsDrawer({
     await client.send("clearOpfs");
     showToast("OPFS cache cleared", "ok");
   },
+  onClearWorkspace: async () => {
+    await client.send("clearWorkspace");
+    resetActiveSpecState(true);
+    showToast("Workspace cleared", "info");
+  },
   onRecycleWorker: async () => {
-    await client.recycle();
+    const info = await client.recycle();
+    const st = await client.send("getState");
+    resetActiveSpecState(true);
+    store.files = st.files || [];
+    store.memoryBytes = info?.memoryBytes || 0;
     showToast("Worker recycled; linear memory reclaimed", "ok");
   },
 });
@@ -287,7 +366,7 @@ const explorer = mountExplorerPane({
 
 const contract = mountContractPane({
   onLoadDemo: () => void loadDemo(),
-  onOpenPicker: () => options.openFilePicker(),
+  onOpenPicker: () => more.openFilePicker(),
   onMapAlias: async (missingRef, targetKey) => {
     store.busy = true;
     try {
@@ -370,37 +449,113 @@ const stage = lay(
 );
 
 const brandSpec = lmn("span", { class: "top-spec" }, "No specification loaded");
-const statusBadge = lmn("span", { class: "badge top-status" }, "IDLE");
-const toastEl = lmn("div", { class: "toast", role: "status", "aria-live": "polite" }, "");
+const entrySelect = lmn("select", {
+  class: "entry-select mono",
+  "aria-label": "Active entry file",
+  hidden: "hidden",
+  do: ({ el, on }) =>
+    on("change", () => {
+      if (el.value) void switchEntry(el.value);
+    }),
+});
+const statusBadge = lmn(
+  "button",
+  {
+    type: "button",
+    class: "badge top-status",
+    do: ({ on }) =>
+      on("click", () => {
+        if (store.missing.length > 0) store.centerView = "dag";
+      }),
+  },
+  "IDLE",
+);
+const modeSeg = lmn(
+  "div",
+  { class: "top-seg", role: "group", "aria-label": "Compiler mode" },
+  ["strict", "partial"].map((m) =>
+    lmn(
+      "button",
+      {
+        type: "button",
+        class: "top-seg-btn",
+        "data-mode-btn": m,
+        do: ({ on }) =>
+          on("click", () => {
+            if (store.mode === m) return;
+            store.mode = /** @type {"strict" | "partial"} */ (m);
+            persistPrefs();
+            void recompileActive();
+          }),
+      },
+      m === "strict" ? "Strict" : "Partial",
+    ),
+  ),
+);
+const targetBtn = lmn(
+  "button",
+  {
+    type: "button",
+    class: "ghost-btn xs mono",
+    "data-target-toggle": "true",
+    do: ({ on }) =>
+      on("click", () => {
+        store.target = store.target === "3.2" ? "3.1" : "3.2";
+        persistPrefs();
+        void recompileActive();
+      }),
+  },
+  "3.2",
+);
+const densityBtn = lmn(
+  "button",
+  {
+    type: "button",
+    class: "ghost-btn icon-btn",
+    "data-density-toggle": "true",
+    do: ({ on }) => on("click", () => toggleDensity()),
+  },
+  icon("comfort", 14),
+);
+const themeBtn = lmn(
+  "button",
+  {
+    type: "button",
+    class: "ghost-btn icon-btn",
+    "data-theme-toggle": "true",
+    do: ({ on }) => on("click", () => cycleTheme()),
+  },
+  icon("monitor", 14),
+);
+
+const toastEl = lmn(
+  "div",
+  { class: "toast", role: "status", "aria-live": "polite", hidden: "hidden" },
+  "",
+);
 
 const header = lmn("header", { class: "topbar" }, [
   lmn("div", { class: "top-left" }, [
     lmn("span", { class: "brand mono" }, "apic"),
+    entrySelect,
     brandSpec,
     statusBadge,
   ]),
   lmn("div", { class: "top-right" }, [
+    modeSeg,
+    targetBtn,
+    densityBtn,
+    themeBtn,
     lmn(
       "button",
       {
         type: "button",
         class: "ghost-btn xs",
-        do: ({ on }) => on("click", () => options.openFilePicker()),
+        do: ({ on }) => on("click", () => more.openFilePicker()),
       },
       [icon("upload", 13), " Open"],
     ),
-    lmn(
-      "button",
-      {
-        type: "button",
-        class: "ghost-btn xs",
-        do: ({ on }) =>
-          on("click", () => {
-            store.optionsOpen = !store.optionsOpen;
-          }),
-      },
-      [icon("sliders", 13), " Options"],
-    ),
+    moreBtn,
   ]),
 ]);
 
@@ -418,20 +573,62 @@ const appRoot = lmn(
       }),
     ],
   },
-  [header, lmn("main", { class: "stage-host" }, stage), ...options.els, toastEl],
+  [header, lmn("main", { class: "stage-host" }, stage), ...more.els, toastEl],
 );
 
 const appHost = document.getElementById("app");
 if (appHost) appHost.replaceChildren(appRoot);
 
 effect(() => {
-  if (store.summary) {
+  const specFiles = store.files
+    .map((f) => f.path)
+    .filter((p) => /\.(wsdl|ya?ml|json|xsd)$/i.test(p));
+  const showSelect = specFiles.length > 1;
+  entrySelect.hidden = !showSelect;
+  brandSpec.hidden = showSelect;
+
+  if (showSelect) {
+    entrySelect.replaceChildren(
+      ...specFiles.map((fp) =>
+        lmn("option", { value: fp, selected: fp === store.entryPath ? "selected" : undefined }, fp),
+      ),
+    );
+    if (store.entryPath) entrySelect.value = store.entryPath;
+    entrySelect.title = store.summary
+      ? `${store.summary.protocol} · ${store.summary.info.title} v${store.summary.info.version} (${store.parseMs}ms)`
+      : store.entryPath;
+  } else if (store.summary) {
     brandSpec.textContent = `${store.summary.protocol} · ${store.summary.info.title} v${store.summary.info.version} (${store.parseMs}ms)`;
   } else if (store.entryPath) {
     brandSpec.textContent = store.entryPath;
   } else {
     brandSpec.textContent = store.ready ? "Drop OpenAPI / WSDL / XSD / .zip" : store.progress;
   }
+
+  for (const b of modeSeg.querySelectorAll("[data-mode-btn]")) {
+    const active = b.getAttribute("data-mode-btn") === store.mode;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-pressed", String(active));
+  }
+
+  const nextTarget = store.target === "3.2" ? "3.1" : "3.2";
+  targetBtn.textContent = store.target;
+  targetBtn.title = `OpenAPI target: ${store.target} (switch to ${nextTarget})`;
+  targetBtn.setAttribute("aria-label", targetBtn.title);
+
+  const nextDensity = store.density === "comfort" ? "compact" : "comfort";
+  densityBtn.replaceChildren(icon(store.density, 14));
+  densityBtn.title = `Density: ${store.density === "comfort" ? "Comfort" : "Compact"} (switch to ${nextDensity === "comfort" ? "Comfort" : "Compact"})`;
+  densityBtn.setAttribute("aria-label", densityBtn.title);
+
+  const themeIcon = store.theme === "system" ? "monitor" : store.theme === "light" ? "sun" : "moon";
+  const nextTheme =
+    store.theme === "system" ? "Light" : store.theme === "light" ? "Dark" : "System";
+  const curTheme = store.theme === "system" ? "System" : store.theme === "light" ? "Light" : "Dark";
+  themeBtn.replaceChildren(icon(themeIcon, 14));
+  themeBtn.title = `Theme: ${curTheme} (switch to ${nextTheme})`;
+  themeBtn.setAttribute("aria-label", themeBtn.title);
+
   statusBadge.className = `badge top-status ${
     store.status === "ok"
       ? "b-get"
@@ -450,7 +647,10 @@ effect(() => {
           ? `MISSING · ${store.missing.length}`
           : store.busy
             ? "WORKING"
-            : "READY";
+            : store.status === "error"
+              ? "ERROR"
+              : "READY";
+  statusBadge.disabled = store.missing.length === 0;
 
   toastEl.textContent = store.toast;
   toastEl.hidden = !store.toast;

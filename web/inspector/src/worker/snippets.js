@@ -10,14 +10,21 @@ export function shellQuote(str) {
 }
 
 /**
- * Build target URL with substituted path params and encoded query params.
+ * Build target URL with substituted path params, query params, and optional apiKey query auth.
  * @param {string} serverUrl
  * @param {string} pathTemplate
  * @param {any[]} parameters
  * @param {Record<string, string>} paramValues
+ * @param {{ name: string, value: string } | null} [authQuery]
  * @returns {string}
  */
-export function buildRequestUrl(serverUrl, pathTemplate, parameters, paramValues) {
+export function buildRequestUrl(
+  serverUrl,
+  pathTemplate,
+  parameters,
+  paramValues,
+  authQuery = null,
+) {
   const base = (serverUrl || "https://api.example.test").replace(/\/$/, "");
   let resolvedPath = pathTemplate || "/";
   const qs = new URLSearchParams();
@@ -30,6 +37,9 @@ export function buildRequestUrl(serverUrl, pathTemplate, parameters, paramValues
     } else if (p.in === "query") {
       qs.append(p.name, val);
     }
+  }
+  if (authQuery?.name && authQuery?.value) {
+    qs.append(authQuery.name, authQuery.value);
   }
   const query = qs.toString();
   return `${base}${resolvedPath}${query ? `?${query}` : ""}`;
@@ -45,6 +55,7 @@ export function buildRequestUrl(serverUrl, pathTemplate, parameters, paramValues
  *   parameters?: any[],
  *   paramValues?: Record<string, string>,
  *   authHeader?: { name: string, value: string } | null,
+ *   authQuery?: { name: string, value: string } | null,
  *   contentType?: string,
  *   bodyText?: string,
  * }} req
@@ -56,6 +67,7 @@ export function formatWireSnippets(req) {
     req.path,
     req.parameters || [],
     req.paramValues || {},
+    req.authQuery ?? null,
   );
   let parsedUrl;
   try {
@@ -143,8 +155,9 @@ export function formatApicCLI(opts) {
 
   const genArgs = ["apic generate", "-in normalized.json", "-out apic_gen.go", "-pkg sdk"];
   if (opts.components) genArgs.push(`-components ${opts.components}`);
-  if (opts.methods && opts.methods.length > 0)
+  if (opts.methods && opts.methods.length > 0) {
     genArgs.push(`-methods ${shellQuote(opts.methods.join(","))}`);
+  }
 
   return {
     convert: convertArgs.join(" "),

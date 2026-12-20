@@ -281,6 +281,7 @@ export function createInspectorEngine(opts) {
      *   params?: Record<string, string>,
      *   authValue?: string,
      *   authHeader?: { name: string, value: string } | null,
+     *   authQuery?: { name: string, value: string } | null,
      *   serverUrl?: string,
      * }} req
      */
@@ -302,6 +303,7 @@ export function createInspectorEngine(opts) {
         parameters: op.parameters,
         paramValues: req.params,
         authHeader: req.authHeader ?? null,
+        authQuery: req.authQuery ?? null,
         contentType: req.contentType || op.requestContentType,
         bodyText: req.bodyText,
       });
@@ -311,6 +313,14 @@ export function createInspectorEngine(opts) {
     async diff(baseText, headText) {
       const inst = await ensureApic();
       return inst.diff(baseText, headText);
+    },
+    async clearWorkspace() {
+      await vfs.clear();
+      arena = null;
+      activeEntry = "";
+      activeSpecText = "";
+      activeGraph = null;
+      return { cleared: true, files: vfs.list() };
     },
     async clearOpfs() {
       await vfs.clearStorage();

@@ -104,7 +104,7 @@ export function mountExplorerPane(actions) {
     } else {
       metaLine.textContent =
         store.files.length > 0
-          ? `${store.files.length} files loaded in workspace`
+          ? `${store.files.length} ${store.files.length === 1 ? "file" : "files"} loaded in workspace`
           : "No spec loaded";
     }
 

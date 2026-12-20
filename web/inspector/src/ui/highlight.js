@@ -119,12 +119,17 @@ export function renderBackdrop(target, text, issues = [], isXml = false) {
 }
 
 /**
- * Render read-only syntax-highlighted JSON or XML into a <pre> container.
+ * Render read-only monospace code with explicit highlighting mode.
+ * Wire snippets ("http", "curl", "fetch") use "plain" so digits never get JSON-tinted.
  * @param {string} text
- * @param {string} [contentType]
+ * @param {"json" | "xml" | "plain"} [mode]
  */
-export function buildCodePre(text, contentType = "application/json") {
+export function buildCodePre(text, mode = "json") {
   const pre = lmn("pre", { class: "code-pre" }, "");
-  renderBackdrop(pre, text, [], /\bxml\b/i.test(contentType));
+  if (mode === "plain") {
+    pre.textContent = text;
+    return pre;
+  }
+  renderBackdrop(pre, text, [], mode === "xml");
   return pre;
 }

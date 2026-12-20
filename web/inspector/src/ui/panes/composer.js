@@ -19,6 +19,8 @@ export function mountComposerPane(actions) {
   let payloadTextarea = null;
   /** @type {HTMLElement | null} */
   let payloadBackdrop = null;
+  /** @type {ResizeObserver | null} */
+  let editorResizeObserver = null;
   /** @type {HTMLElement | null} */
   let diagContainer = null;
   /** @type {HTMLElement | null} */
@@ -30,6 +32,20 @@ export function mountComposerPane(actions) {
   /** @type {Map<string, { input: HTMLInputElement, err: HTMLElement }>} */
   const paramEls = new Map();
   let mountedOpKey = "";
+
+  function disposeEditorObserver() {
+    if (editorResizeObserver) {
+      editorResizeObserver.disconnect();
+      editorResizeObserver = null;
+    }
+  }
+
+  function syncEditorScroll() {
+    if (payloadBackdrop && payloadTextarea) {
+      payloadBackdrop.scrollTop = payloadTextarea.scrollTop;
+      payloadBackdrop.scrollLeft = payloadTextarea.scrollLeft;
+    }
+  }
 
   const root = lmn("section", { class: "pane-shell composer-pane" }, [
     lmn("div", { class: "pane-head" }, [titleEl, headRight]),
@@ -55,6 +71,7 @@ export function mountComposerPane(actions) {
 
   /** @param {any} op */
   function rebuildForOperation(op) {
+    disposeEditorObserver();
     paramEls.clear();
     payloadTextarea = null;
     payloadBackdrop = null;
@@ -74,13 +91,15 @@ export function mountComposerPane(actions) {
       ),
     );
 
-    const authSec = op.securitySchemes?.[0]
+    const scheme = op.securitySchemes?.[0];
+    const authSec = scheme
       ? (() => {
+          const authWhere = scheme.in || scheme.scheme || scheme.type || "token";
           authInputEl = lmn("input", {
             type: "text",
             class: "field-input mono",
-            placeholder: `${op.securitySchemes[0].scheme || "token"} credential…`,
-            "aria-label": `Auth credential for ${op.securitySchemes[0].name}`,
+            placeholder: `${authWhere} credential…`,
+            "aria-label": `Auth credential for ${scheme.name}`,
             value: store.authValue,
             do: ({ el, on }) =>
               on("input", () => {
@@ -90,7 +109,7 @@ export function mountComposerPane(actions) {
           });
           authErrEl = lmn("div", { class: "inline-err", role: "alert" }, "");
           return lmn("div", { class: "comp-section" }, [
-            lmn("div", { class: "section-label" }, `AUTH (${op.securitySchemes[0].name})`),
+            lmn("div", { class: "section-label" }, `AUTH (${scheme.name} · ${authWhere})`),
             authInputEl,
             authErrEl,
           ]);
@@ -140,16 +159,17 @@ export function mountComposerPane(actions) {
             do: ({ el, on }) => [
               on("input", () => {
                 store.bodyText = el.value;
+                syncEditorScroll();
                 actions.onDraftChange();
               }),
-              on("scroll", () => {
-                if (payloadBackdrop) {
-                  payloadBackdrop.scrollTop = el.scrollTop;
-                  payloadBackdrop.scrollLeft = el.scrollLeft;
-                }
-              }),
+              on("scroll", () => syncEditorScroll()),
             ],
           });
+          if (typeof ResizeObserver === "function") {
+            const ta = payloadTextarea;
+            editorResizeObserver = new ResizeObserver(() => syncEditorScroll());
+            editorResizeObserver.observe(ta);
+          }
           return lmn("div", { class: "comp-section" }, [
             lmn(
               "div",
@@ -187,7 +207,7 @@ export function mountComposerPane(actions) {
 
     const cliBox = store.cli
       ? lmn("div", { class: "comp-section cli-box" }, [
-          lmn("div", { class: "section-label" }, "EQUIVALENT APIC CLI (NO WASM CODEGEN)"),
+          lmn("div", { class: "section-label" }, "EQUIVALENT APIC CLI"),
           lmn("div", { class: "cli-line" }, [
             lmn("code", { class: "mono" }, store.cli.convert),
             lmn(
@@ -253,9 +273,9 @@ export function mountComposerPane(actions) {
     const op = store.selectedDetail?.data;
     const isXml = /\bxml\b/i.test(op?.requestContentType || "");
     if (payloadBackdrop) {
-      // Never overlay stale squiggles from an earlier keystroke.
       const issues = isFresh ? val?.bodyIssues || [] : [];
       renderBackdrop(payloadBackdrop, store.bodyText, issues, isXml);
+      syncEditorScroll();
     }
     if (payloadTextarea) {
       const hasErr = Boolean(isFresh && val?.bodyIssues?.some((i) => i.severity === "err"));
@@ -301,9 +321,7 @@ export function mountComposerPane(actions) {
         btn.setAttribute("aria-selected", String(active));
       }
       const txt = store.snippets[store.wireTab] || "";
-      wirePreHost.replaceChildren(
-        buildCodePre(txt, store.wireTab === "http" ? "text/plain" : "application/json"),
-      );
+      wirePreHost.replaceChildren(buildCodePre(txt, "plain"));
     }
   }
 
@@ -312,6 +330,7 @@ export function mountComposerPane(actions) {
     const isOp =
       detail && (detail.kind === "operation" || detail.kind === "webhook") && detail.data;
     if (!isOp) {
+      disposeEditorObserver();
       mountedOpKey = "";
       titleEl.textContent = "COMPOSER";
       headRight.replaceChildren();
@@ -324,7 +343,7 @@ export function mountComposerPane(actions) {
       );
       return;
     }
-    const key = `${detail.kind}:${detail.idx}`;
+    const key = `${store.entryPath}:${detail.kind}:${detail.idx}`;
     if (key !== mountedOpKey) {
       mountedOpKey = key;
       rebuildForOperation(detail.data);
@@ -332,5 +351,11 @@ export function mountComposerPane(actions) {
     syncDiagnostics();
   });
 
-  return { el: root, dispose: stop };
+  return {
+    el: root,
+    dispose: () => {
+      disposeEditorObserver();
+      stop();
+    },
+  };
 }

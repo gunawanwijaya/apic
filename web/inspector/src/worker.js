@@ -102,6 +102,9 @@ scope.addEventListener("message", async (ev) => {
         engine.vfs.setPersist(Boolean(payload.enabled));
         reply({ persisted: engine.vfs.isPersisted() });
         return;
+      case "clearWorkspace":
+        reply(await engine.clearWorkspace());
+        return;
       case "clearOpfs":
         reply(await engine.clearOpfs());
         return;

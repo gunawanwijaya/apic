@@ -1,6 +1,6 @@
 // @ts-check
 
-import { signal } from "lmnop/op/signal";
+import { batch, signal } from "lmnop/op/signal";
 
 const PREFS_KEY = "apic.inspector.prefs.v1";
 
@@ -14,6 +14,11 @@ function loadPrefs() {
 }
 
 const savedPrefs = loadPrefs();
+const themeOrder = /** @type {const} */ (["system", "light", "dark"]);
+const systemMq =
+  typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: light)")
+    : null;
 
 export const store = signal({
   ready: false,
@@ -22,12 +27,16 @@ export const store = signal({
   toast: "",
   toastKind: "info",
 
-  theme: /** @type {"system" | "light" | "dark"} */ (savedPrefs.theme || "dark"),
-  density: /** @type {"comfort" | "compact"} */ (savedPrefs.density || "comfort"),
-  mode: /** @type {"strict" | "partial"} */ (savedPrefs.mode || "strict"),
-  target: /** @type {"3.2" | "3.1"} */ (savedPrefs.target || "3.2"),
+  theme: /** @type {"system" | "light" | "dark"} */ (
+    themeOrder.includes(savedPrefs.theme) ? savedPrefs.theme : "system"
+  ),
+  density: /** @type {"comfort" | "compact"} */ (
+    savedPrefs.density === "compact" ? "compact" : "comfort"
+  ),
+  mode: /** @type {"strict" | "partial"} */ (savedPrefs.mode === "partial" ? "partial" : "strict"),
+  target: /** @type {"3.2" | "3.1"} */ (savedPrefs.target === "3.1" ? "3.1" : "3.2"),
   opfsPersist: Boolean(savedPrefs.opfsPersist),
-  optionsOpen: false,
+  moreOpen: false,
 
   // Active workspace / compilation state
   status: /** @type {"empty" | "ok" | "partial" | "missing" | "error"} */ ("empty"),
@@ -62,7 +71,7 @@ export const store = signal({
   centerView: "detail",
   /** @type {any} */
   selectedDetail: null,
-  openOutcome: "201",
+  openOutcome: "",
 
   // Composer state
   wireTab: /** @type {"http" | "curl" | "fetch"} */ ("http"),
@@ -99,6 +108,38 @@ export function persistPrefs() {
   }
 }
 
+/** @param {boolean} [clearFiles] */
+export function resetActiveSpecState(clearFiles = false) {
+  batch(() => {
+    store.status = "empty";
+    store.error = "";
+    store.entryPath = "";
+    store.specText = "";
+    store.parseMs = 0;
+    store.sourceFormat = "";
+    store.summary = null;
+    if (clearFiles) store.files = [];
+    store.missing = [];
+    store.graph = null;
+    store.suggestions = {};
+    store.cli = null;
+    store.explorerRows = [];
+    store.explorerTotal = 0;
+    store.selectedKey = "";
+    store.selectedDetail = null;
+    store.openOutcome = "";
+    store.centerView = "detail";
+    store.authValue = "";
+    store.paramValues = {};
+    store.bodyText = "";
+    store.evaluatedBodyText = "";
+    store.validation = null;
+    store.snippets = { http: "", curl: "", fetch: "" };
+    store.diffResult = null;
+    store.diffError = "";
+  });
+}
+
 /** @type {number | undefined} */
 let toastTimer;
 
@@ -118,14 +159,15 @@ export function showToast(msg, kind = "info") {
 /** @param {"system" | "light" | "dark"} theme */
 export function applyTheme(theme) {
   store.theme = theme;
-  const resolved =
-    theme === "system"
-      ? window.matchMedia("(prefers-color-scheme: light)").matches
-        ? "light"
-        : "dark"
-      : theme;
+  const resolved = theme === "system" ? (systemMq?.matches ? "light" : "dark") : theme;
   document.documentElement.dataset.theme = resolved;
   persistPrefs();
+}
+
+export function cycleTheme() {
+  const idx = themeOrder.indexOf(store.theme);
+  const next = themeOrder[(idx + 1) % themeOrder.length];
+  applyTheme(next);
 }
 
 /** @param {"comfort" | "compact"} density */
@@ -133,4 +175,16 @@ export function applyDensity(density) {
   store.density = density;
   document.documentElement.dataset.density = density;
   persistPrefs();
+}
+
+export function toggleDensity() {
+  applyDensity(store.density === "comfort" ? "compact" : "comfort");
+}
+
+if (systemMq) {
+  systemMq.addEventListener("change", () => {
+    if (store.theme === "system") {
+      document.documentElement.dataset.theme = systemMq.matches ? "light" : "dark";
+    }
+  });
 }

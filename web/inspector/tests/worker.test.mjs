@@ -169,6 +169,16 @@ test("XML check and raw-string wire snippets preserve >53-bit integers", () => {
   assert.ok(snips.curl.includes("9999999999999999"));
   assert.ok(snips.fetch.includes("9999999999999999"));
 
+  const qSnips = formatWireSnippets({
+    method: "get",
+    serverUrl: "https://api.example.test",
+    path: "/items",
+    authQuery: { name: "api_key", value: "k_123" },
+  });
+  assert.ok(qSnips.http.includes("/items?api_key=k_123 HTTP/1.1"));
+  assert.ok(qSnips.curl.includes("api_key=k_123"));
+  assert.ok(qSnips.fetch.includes("api_key=k_123"));
+
   const cli = formatApicCLI({
     entryPath: "api.wsdl",
     partial: true,
@@ -258,10 +268,11 @@ test("inspector engine handles strict fail-closed DAG, 4 recovery actions, BigIn
   assert.equal(badEval.validation.ok, false);
   assert.match(badEval.validation.bodyIssues[0].msg, /<= 9999999999999999/);
 
-  // 6. Real ICCP zip test when cached
+  // 6. Real ICCP test from cached zip OR extracted directory (no silent local skip)
   const iccpZip = path.join(repoRoot, ".cache/corpus/ICCP_WSDL_XSD.zip");
+  const iccpDir = path.join(repoRoot, ".cache/corpus/ICCP_WSDL_XSD");
   if (fs.existsSync(iccpZip)) {
-    await engine.vfs.clear();
+    await engine.clearWorkspace();
     const unpacked = await engine.addZip(fs.readFileSync(iccpZip));
     assert.ok(unpacked.added.includes("Feb24_ICCP_WSDL-XSD/PurchaseControl.wsdl"));
     const strictIccp = await engine.loadEntry("Feb24_ICCP_WSDL-XSD/PurchaseControl.wsdl", {
@@ -269,5 +280,37 @@ test("inspector engine handles strict fail-closed DAG, 4 recovery actions, BigIn
     });
     assert.equal(strictIccp.status, "ok");
     assert.ok(strictIccp.specText.includes('"maximum":9999999999999999'));
+  } else if (fs.existsSync(iccpDir)) {
+    /** @param {string} dir @returns {Array<{ name: string, body: Uint8Array, method: number }>} */
+    const walk = (dir) => {
+      /** @type {Array<{ name: string, body: Uint8Array, method: number }>} */
+      const out = [];
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name === ".DS_Store") continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) out.push(...walk(full));
+        else {
+          const rel = path.relative(iccpDir, full).split(path.sep).join("/");
+          out.push({ name: `ICCP_WSDL_XSD/${rel}`, body: fs.readFileSync(full), method: 8 });
+        }
+      }
+      return out;
+    };
+    const packed = await buildTestZip(walk(iccpDir));
+    await engine.clearWorkspace();
+    const unpacked = await engine.addZip(packed);
+    assert.ok(unpacked.added.includes("Feb24_ICCP_WSDL-XSD/PurchaseControl.wsdl"));
+    const strictIccp = await engine.loadEntry("Feb24_ICCP_WSDL-XSD/PurchaseControl.wsdl", {
+      mode: "strict",
+    });
+    assert.equal(strictIccp.status, "ok");
+    assert.ok(strictIccp.specText.includes('"maximum":9999999999999999'));
   }
+
+  // 7. clearWorkspace wipes arena, files, and active entry
+  await engine.clearWorkspace();
+  const clearedState = engine.getState();
+  assert.equal(clearedState.hasArena, false);
+  assert.equal(clearedState.files.length, 0);
+  assert.equal(clearedState.entryPath, "");
 });
