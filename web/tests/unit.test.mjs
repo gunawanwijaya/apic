@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-
 import { createApic, parseJSONPreservingBigInts } from "../src/apic.js";
+import { createApicWorkerBridge } from "../src/bridge.js";
 import {
   composeResolvers,
   createFetchResolver,
@@ -89,5 +89,87 @@ test("web/src zero-build ESM SDK has zero lmnop dependencies", () => {
     if (!name.endsWith(".js")) continue;
     const text = fs.readFileSync(path.join(sdkDir, name), "utf8");
     assert.doesNotMatch(text, /from\s+["']lmnop/, `${name} must not import lmnop`);
+  }
+});
+
+test("bridge routes concurrent normalize() resolve events by callId without clobbering", async () => {
+  const OrigWorker = globalThis.Worker;
+  /** @type {any} */
+  let mockInstance = null;
+
+  class MockWorker {
+    constructor() {
+      /** @type {Map<string, Array<(ev: any) => void>>} */
+      this.listeners = new Map();
+      /** @type {any[]} */
+      this.posted = [];
+      /** @type {Map<number, any>} */
+      this.replies = new Map();
+      mockInstance = this;
+    }
+    /** @param {string} type @param {(ev: any) => void} fn */
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    /** @param {any} msg */
+    emit(msg) {
+      for (const fn of this.listeners.get("message") || []) fn({ data: msg });
+    }
+    /** @param {any} msg */
+    postMessage(msg) {
+      this.posted.push(msg);
+      if (msg.cmd === "init") {
+        queueMicrotask(() =>
+          this.emit({ id: msg.id, result: { version: "test", memoryBytes: 1024 } }),
+        );
+      } else if (msg.event === "resolve.reply") {
+        this.replies.set(msg.reqId, msg);
+      }
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+
+  globalThis.Worker = /** @type {any} */ (MockWorker);
+  const bridge = createApicWorkerBridge({ wasmBytes: new Uint8Array([0]) });
+  try {
+    const pA = bridge.normalize("specA", { resolve: async (ref) => `A:${ref}` });
+    const pB = bridge.normalize("specB", { resolve: async (ref) => `B:${ref}` });
+    const pD = bridge.diff("base", "head");
+    await new Promise((r) => setTimeout(r, 10));
+
+    const normCalls = mockInstance.posted.filter((m) => m.cmd === "normalize");
+    const diffCall = mockInstance.posted.find((m) => m.cmd === "diff");
+    assert.equal(normCalls.length, 2);
+    assert.ok(diffCall);
+
+    // Emit out-of-order resolve events after diff() (previously wiped __apicResolver)
+    mockInstance.emit({
+      event: "resolve",
+      callId: normCalls[1].id,
+      reqId: 20,
+      refs: ["common.xsd"],
+    });
+    mockInstance.emit({
+      event: "resolve",
+      callId: normCalls[0].id,
+      reqId: 10,
+      refs: ["common.xsd"],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(mockInstance.replies.get(20)?.resolved["common.xsd"], "B:common.xsd");
+    assert.equal(mockInstance.replies.get(10)?.resolved["common.xsd"], "A:common.xsd");
+
+    mockInstance.emit({ id: normCalls[0].id, result: { specText: "", memoryBytes: 1024 } });
+    mockInstance.emit({ id: normCalls[1].id, result: { specText: "", memoryBytes: 1024 } });
+    mockInstance.emit({ id: diffCall.id, result: { has_breaking: false, memoryBytes: 1024 } });
+    await Promise.all([pA, pB, pD]);
+  } finally {
+    bridge.terminate();
+    globalThis.Worker = OrigWorker;
   }
 });

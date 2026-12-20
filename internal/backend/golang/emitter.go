@@ -175,8 +175,9 @@ func mergeParameters(pathParams, opParams []openapi.Parameter) []openapi.Paramet
 	if len(pathParams) == 0 && len(opParams) == 0 {
 		return nil
 	}
-	out := make([]openapi.Parameter, 0, len(pathParams)+len(opParams))
-	idxByKey := make(map[string]int, len(pathParams)+len(opParams))
+	capHint := max(len(pathParams), len(opParams))
+	out := make([]openapi.Parameter, 0, capHint)
+	idxByKey := make(map[string]int, capHint)
 	for _, p := range pathParams {
 		key := p.In + ":" + strings.ToLower(p.Name)
 		idxByKey[key] = len(out)

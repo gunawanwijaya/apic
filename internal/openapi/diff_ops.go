@@ -33,8 +33,9 @@ func collectOps(paths map[string]*PathItem) map[string]opEntry {
 }
 
 func mergeParamList(pathParams, opParams []Parameter) []Parameter {
-	out := make([]Parameter, 0, len(pathParams)+len(opParams))
-	idx := make(map[string]int, len(pathParams)+len(opParams))
+	capHint := max(len(pathParams), len(opParams))
+	out := make([]Parameter, 0, capHint)
+	idx := make(map[string]int, capHint)
 	for _, p := range pathParams {
 		k := p.In + ":" + strings.ToLower(p.Name)
 		idx[k] = len(out)

@@ -21,6 +21,8 @@ export function createApicWorkerBridge(opts = {}) {
   let seq = 0;
   /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>} */
   const pending = new Map();
+  /** @type {Map<number, (target: string) => Promise<string | Uint8Array> | string | Uint8Array>} */
+  const resolvers = new Map();
   /** @type {Worker | null} */
   let worker = null;
   /** @type {Promise<any> | null} */
@@ -36,15 +38,12 @@ export function createApicWorkerBridge(opts = {}) {
         return;
       }
       if (data.event === "resolve") {
-        const { reqId, refs = [] } = data;
+        const { callId, reqId, refs = [] } = data;
         /** @type {Record<string, string>} */
         const resolved = {};
         /** @type {Record<string, string>} */
         const failed = {};
-        const resolver =
-          /** @type {((t: string) => Promise<string | Uint8Array> | string | Uint8Array) | null} */ (
-            /** @type {any} */ (w).__apicResolver || null
-          );
+        const resolver = callId !== undefined ? resolvers.get(callId) || null : null;
         for (const ref of refs) {
           if (!resolver) {
             failed[ref] = "no resolver configured";
@@ -57,6 +56,7 @@ export function createApicWorkerBridge(opts = {}) {
             failed[ref] = err instanceof Error ? err.message : String(err);
           }
         }
+        if (w !== worker) return;
         w.postMessage({ event: "resolve.reply", reqId, resolved, failed });
         return;
       }
@@ -64,13 +64,16 @@ export function createApicWorkerBridge(opts = {}) {
       const p = id !== undefined ? pending.get(id) : undefined;
       if (!p) return;
       pending.delete(id);
+      resolvers.delete(id);
       if (error) p.reject(new Error(String(error)));
       else p.resolve(result);
     });
     w.addEventListener("error", (ev) => {
+      if (w !== worker) return;
       const err = new Error(ev.message || "apic worker error");
       for (const [, p] of pending) p.reject(err);
       pending.clear();
+      resolvers.clear();
     });
     return w;
   }
@@ -82,11 +85,17 @@ export function createApicWorkerBridge(opts = {}) {
    */
   function rpc(cmd, payload = {}, resolver = undefined) {
     if (!worker) worker = spawnWorker();
-    /** @type {any} */ (worker).__apicResolver = resolver || null;
     const id = ++seq;
+    if (resolver) resolvers.set(id, resolver);
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      worker?.postMessage({ id, cmd, payload });
+      try {
+        worker?.postMessage({ id, cmd, payload });
+      } catch (err) {
+        pending.delete(id);
+        resolvers.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -108,6 +117,7 @@ export function createApicWorkerBridge(opts = {}) {
     lastMemoryBytes = 0;
     for (const [, p] of pending) p.reject(new Error("worker recycled"));
     pending.clear();
+    resolvers.clear();
     if (worker) {
       worker.terminate();
       worker = null;
@@ -120,6 +130,7 @@ export function createApicWorkerBridge(opts = {}) {
     lastMemoryBytes = 0;
     for (const [, p] of pending) p.reject(new Error("worker terminated"));
     pending.clear();
+    resolvers.clear();
     if (worker) {
       worker.terminate();
       worker = null;

@@ -20,13 +20,14 @@ function emitProgress(phase, loaded = 0, total = 0, note = "") {
 
 /**
  * @param {string[]} refs
+ * @param {number} callId
  * @returns {Promise<{ resolved: Record<string, string>, failed: Record<string, string> }>}
  */
-function requestHostResolve(refs) {
+function requestHostResolve(refs, callId) {
   const reqId = ++reqSeq;
   return new Promise((resolve, reject) => {
     pendingResolves.set(reqId, { resolve, reject });
-    self.postMessage({ event: "resolve", reqId, refs });
+    self.postMessage({ event: "resolve", callId, reqId, refs });
   });
 }
 
@@ -73,7 +74,7 @@ self.addEventListener("message", async (ev) => {
         partial: Boolean(payload.partial),
         resolve: payload.hasResolver
           ? async (target) => {
-              const out = await requestHostResolve([target]);
+              const out = await requestHostResolve([target], id);
               if (out.failed && Object.hasOwn(out.failed, target)) {
                 throw new Error(out.failed[target]);
               }

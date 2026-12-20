@@ -14,21 +14,29 @@ EXERT         := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/r
 JQ            ?= $(shell command -v jq >/dev/null 2>&1 && echo "jq -c ." || echo "cat")
 EXERT_RUN     = @bash -eu -o pipefail -c 'rc=0; "$(EXERT)" "$$@" | $(JQ) || rc=$$?; printf "\n"; exit $$rc' _
 
+EXERT_SHA256_DARWIN_ARM64 := 3cd5a34c2943f6be6b2e20795cbb63e0b2e41f914ca55ff07a90c65bf62e92b3
+
 ensure-exert:
 	@if [ ! -x "$(EXERT)" ]; then \
 		mkdir -p .cache/exert/bin; \
 		os=$$(uname -s); arch=$$(uname -m); \
 		case "$$os:$$arch" in \
 			Linux:x86_64)  asset="exert-x86_64-unknown-linux-gnu"; sha="$(EXERT_SHA256)" ;; \
-			Linux:aarch64) asset="exert-aarch64-unknown-linux-gnu"; sha="" ;; \
-			Darwin:arm64)  asset="exert-aarch64-apple-darwin"; sha="" ;; \
-			Darwin:x86_64) asset="exert-x86_64-apple-darwin"; sha="" ;; \
-			*) echo "unsupported platform $$os/$$arch for exert bootstrap; install exert on PATH" >&2; exit 1 ;; \
+			Darwin:arm64)  asset="exert-aarch64-apple-darwin"; sha="$(EXERT_SHA256_DARWIN_ARM64)" ;; \
+			*) echo "unsupported platform $$os/$$arch for exert bootstrap (available: Linux/x86_64, Darwin/arm64); install exert on PATH" >&2; exit 1 ;; \
 		esac; \
 		echo "bootstrapping exert $(EXERT_VERSION) ($$asset)..."; \
-		curl -fsSL "https://github.com/gunawanwijaya/exert/releases/download/$(EXERT_VERSION)/$$asset" -o "$(EXERT_LOCAL)"; \
-		if [ -n "$$sha" ]; then echo "$$sha  $(EXERT_LOCAL)" | sha256sum -c -; fi; \
-		chmod +x "$(EXERT_LOCAL)"; \
+		tmp="$(EXERT_LOCAL).tmp"; \
+		rm -f "$$tmp"; \
+		curl -fsSL "https://github.com/gunawanwijaya/exert/releases/download/$(EXERT_VERSION)/$$asset" -o "$$tmp"; \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			echo "$$sha  $$tmp" | sha256sum -c - || { rm -f "$$tmp"; exit 1; }; \
+		elif command -v shasum >/dev/null 2>&1; then \
+			echo "$$sha  $$tmp" | shasum -a 256 -c - || { rm -f "$$tmp"; exit 1; }; \
+		else \
+			echo "missing sha256sum/shasum for exert checksum verification" >&2; rm -f "$$tmp"; exit 1; \
+		fi; \
+		chmod +x "$$tmp" && mv "$$tmp" "$(EXERT_LOCAL)"; \
 	fi
 
 .cache/exert/bin/tool: $(TOOL_SRCS)

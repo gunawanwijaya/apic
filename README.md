@@ -153,7 +153,7 @@ http.ListenAndServe(":8080", srv)
 | **WSDL 1.1 / XSD 1.0** | SOAP 1.1 / 1.2 (`document/literal`), standalone XSD | OpenAPI 3.2.1 | Auto-detected by leading `<`; compiles XSD types/facets/attributes/unions/choices + `x-soap` metadata; fails closed on `rpc/encoded`, `xs:redefine`, and WSDL 2.0. |
 | **External `$ref`s / Imports** | All above | Unified Resolver | All external local and remote `$ref`/imports delegate to `-resolver <cmd>` (CLI) or `need`/`resume` (WASM); implicit directory/network access is forbidden. |
 
-### Battle-Tested Real-World API Corpus (`make smoke-corpus`)
+### Battle-Tested Real-World API Corpus (`make corpus`)
 
 Every release runs `make corpus` (`internal/exert`), which fetches, converts, generates, `go vet`s, and `go build`s complete Go SDKs against five production specifications:
 
@@ -177,7 +177,7 @@ go run ./internal/exert corpus -refresh all       # bypass cache and re-fetch la
 ## CLI Reference
 
 ```text
-apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-resolver ./examples/resolver/resolve.sh]
+apic convert  -to <protocol>@<version> [-in <spec.json|yaml|->] [-out <spec.json|yaml|->] [-resolver ./examples/resolver/resolve.sh] [-partial] [-graph <dag.json>]
 apic generate [-in <openapi-3.2.json|yaml|->] [-out <apic_gen.go|->] [-pkg sdk] [-components client,server,webhook|none] [-methods list] [-resolver ./examples/resolver/resolve.sh]
 apic version
 ```
@@ -189,6 +189,8 @@ apic version
 | `-components <list>` | Comma-separated runtime layers to emit: `client`, `server`, `webhook` (default: all three), or `none` for pure types + `API` interface. |
 | `-methods <list>` | Comma-separated `operationId` allowlist; tree-shakes all unreachable component schemas, unions, and auth transports. |
 | `-resolver <path>` | Executable invoked as `<resolver> <ref>` to resolve all external local and remote `$ref`s (see [`examples/resolver/`](examples/resolver/README.md) for `sh`, `py`, `go`, `mjs` templates). |
+| `-partial` | Allow partial compilation when external refs are unresolved instead of failing closed (strict by default). |
+| `-graph <path>` | Write the failure/dependency `depgraph` JSON report (`ref:` / `schema:` IDs) to `<path>`. |
 
 ---
 
@@ -199,15 +201,23 @@ apic version
 | [`examples/rest-openapi`](examples/rest-openapi) | Self-contained offline Go module (`make examples`) testing `apic convert` -> `apic generate`, Bearer auth, `iter.Seq2` SSE streaming, RFC 9457 errors, webhooks & `mockgen` under `-race` |
 | [`examples/resolver/`](examples/resolver/README.md) | Polyglot unified `-resolver` & WASM host resolvers (`sh`, `py`, `go`, `mjs`) |
 | [`examples/hew/`](examples/hew/README.md) | External Telegram Bot API scraper piping OpenAPI `3.2.1` into `apic` over stdin/stdout |
+| [`web/src/`](web/src/) | Zero-build, zero-dependency ESM SDK, browser resolvers, and `callId`-keyed Worker bridge for `apic.wasm` |
+| [`web/inspector/`](web/inspector/) | Static 3-column hairline-sash Inspector built with `lmnop` + `esbuild` (`<= 256 KiB` shell budget; `apic.wasm` streamed separately) |
 
-Every commit is gated by `rig` (`<= 450` LOC per file, `0` external dependencies in `go.mod`, `>= 80%` statement coverage on every file / `>= 85%` overall, `golangci-lint` v2, and CodeQL):
+Every commit is gated by `exert` (`<= 450` LOC per file, `0` external dependencies in `go.mod`, `>= 80%` statement coverage on every file / `>= 85%` overall, `golangci-lint` v2, Biome + strict `tsc`, headless Chromium CDP, and CodeQL):
 
 ```bash
-make pre-commit    # gofmt, zero-dep go.mod, <=450 LOC ceiling, go vet, golangci-lint
+make pre-commit    # deps/LOC, WASM purity, race unit tests, web unit tests, vet/lint, Biome/tsc, pinned actions
 make test          # go test -race -count=1 ./...
-make cover         # per-file race coverage leaderboard (>=80% per file, >=85% total)
+make cov           # per-file race coverage leaderboard (>=80% per file, >=85% total)
 make examples      # go generate + go vet + go test -race on examples/rest-openapi
-make smoke-corpus  # convert + generate + go vet + go build across all 5 real-world APIs
-make pre-release   # full release gate (pre-commit + test + cover + examples + smoke-corpus)
+make wasm-size     # build apic.wasm reactor and enforce size budget
+make wasm-test     # run Node apic.wasm parity & strict/partial tests
+make web-build     # bundle web/inspector/ into .cache/exert/bundle/inspector/
+make web-size      # enforce <= 256 KiB Inspector shell bundle budget
+make web-cdp       # fail-closed headless Chromium CDP behavioral suite
+make web-serve     # serve Inspector + apic.wasm at [http://127.0.0.1:8080/](http://127.0.0.1:8080/) (no-store)
+make corpus        # convert + generate + go vet + go build across all 5 real-world APIs
 make fuzz          # fuzz YAML parser, OpenAPI upgrader/differ, and Go SDK emitter
+make pre-release   # full release gate (pre-commit + cov + examples + wasm-test + corpus)
 ```

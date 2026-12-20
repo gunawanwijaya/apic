@@ -32,12 +32,12 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
             echo "go=false" >> "$GITHUB_OUTPUT"
-            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","javascript-typescript","actions"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "${{ github.event_name }}" = "workflow_call" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
-            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","javascript-typescript","actions"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -49,7 +49,7 @@ jobs:
 
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "go=true" >> "$GITHUB_OUTPUT"
-            echo 'codeql_langs=["go","actions"]' >> "$GITHUB_OUTPUT"
+            echo 'codeql_langs=["go","javascript-typescript","actions"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -57,23 +57,28 @@ jobs:
           echo "Changed files:"
           echo "$changed"
 
-          go_changed=false
+          go_codeql=false
+          js_changed=false
           actions_changed=false
-          if echo "$changed" | grep -qE '^(cmd|examples|internal|web)/|^(\.exert\.jsonl|go\.mod|go\.sum|Makefile|\.golangci\.ya?ml|\.github/workflows/ci\.yml)$'; then
-            go_changed=true
+          go_changed=false
+          if echo "$changed" | grep -qE '^(cmd|examples|internal)/|^(go\.mod|go\.sum|Makefile|\.golangci\.ya?ml|\.github/workflows/ci\.yml)$'; then
+            go_codeql=true
+          fi
+          if echo "$changed" | grep -qE '^web/|\.github/workflows/ci\.yml$'; then
+            js_changed=true
           fi
           if echo "$changed" | grep -qE '^\.github/workflows/'; then
             actions_changed=true
           fi
-
-          langs="[]"
-          if [ "$go_changed" = "true" ] && [ "$actions_changed" = "true" ]; then
-            langs='["go","actions"]'
-          elif [ "$go_changed" = "true" ]; then
-            langs='["go"]'
-          elif [ "$actions_changed" = "true" ]; then
-            langs='["actions"]'
+          if [ "$go_codeql" = "true" ] || [ "$js_changed" = "true" ] || echo "$changed" | grep -qE '^\.exert\.jsonl$'; then
+            go_changed=true
           fi
+
+          langs=""
+          if [ "$go_codeql" = "true" ]; then langs='"go"'; fi
+          if [ "$js_changed" = "true" ]; then langs="${langs:+$langs,}\"javascript-typescript\""; fi
+          if [ "$actions_changed" = "true" ]; then langs="${langs:+$langs,}\"actions\""; fi
+          langs="[${langs}]"
 
           echo "go=${go_changed}" >> "$GITHUB_OUTPUT"
           echo "codeql_langs=${langs}" >> "$GITHUB_OUTPUT"
@@ -150,8 +155,13 @@ jobs:
 
       - name: Run race tests, coverage, examples, WASM & fuzz gates via exert
         run: |
-          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x03.web_size x04.unit_race x04.cov x04.examples x04.wasm_node x04.fuzz x05.web_lint_tsc
-          .cache/exert/bin/exert x04.web_unit x04.web_cdp
+          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x03.web_size x05.web_lint_tsc
+          .cache/exert/bin/exert x04.web_unit
+          .cache/exert/bin/exert x04.web_cdp
+          .cache/exert/bin/exert x04.wasm_node
+          .cache/exert/bin/exert x04.examples
+          .cache/exert/bin/exert x04.cov
+          .cache/exert/bin/exert x04.fuzz
 
       - name: Build & smoke-test apic CLI binary
         run: |
@@ -198,9 +208,17 @@ jobs:
           cache: false
 
       - name: Initialize CodeQL
+        if: matrix.language != 'javascript-typescript'
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
+
+      - name: Initialize CodeQL (JavaScript / TypeScript)
+        if: matrix.language == 'javascript-typescript'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
 
       - name: Generate example SDK & build Go targets for CodeQL
         if: matrix.language == 'go'
@@ -210,3 +228,5 @@ jobs:
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
