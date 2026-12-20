@@ -8,9 +8,20 @@
     "strict": true,
     "noEmit": true,
     "types": [],
-    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"],
+    "lib": [
+      "ESNext",
+      "DOM",
+      "DOM.Iterable",
+      "WebWorker"
+    ],
     "skipLibCheck": true
   },
-  "include": ["./src/**/*.js"],
-  "exclude": ["node_modules", "./tests/**"]
+  "include": [
+    "./src/**/*.js",
+    "./inspector/src/**/*.js"
+  ],
+  "exclude": [
+    "node_modules",
+    "./tests/**"
+  ]
 }

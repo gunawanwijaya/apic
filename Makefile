@@ -11,6 +11,8 @@ EXERT_VERSION := v0.6.0
 EXERT_SHA256  := 3f539d6e777cf8a9b8781efa898094625304601d6df7204581d92276a341cff5
 EXERT_LOCAL   := .cache/exert/bin/exert
 EXERT         := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/release/exert ] && echo ../exert/target/release/exert) || echo $(EXERT_LOCAL))
+JQ            ?= $(shell command -v jq >/dev/null 2>&1 && echo "jq -c ." || echo "cat")
+EXERT_RUN     = @bash -eu -o pipefail -c 'rc=0; "$(EXERT)" "$$@" | $(JQ) || rc=$$?; printf "\n"; exit $$rc' _
 
 ensure-exert:
 	@if [ ! -x "$(EXERT)" ]; then \
@@ -34,36 +36,36 @@ ensure-exert:
 	@go build -o .cache/exert/bin/tool ./internal/exert
 
 validate: ensure-exert
-	@$(EXERT) -n
+	$(EXERT_RUN) -n
 
 check: ensure-exert
-	@$(EXERT) -j 0 -s dev -e fast_verify
+	$(EXERT_RUN) -j 0 -s dev -e fast_verify
 
 pre-commit: ensure-exert
-	@$(EXERT) -j 0 -s dev -e pre_commit
+	$(EXERT_RUN) -j 0 -s dev -e pre_commit
 
 pre-release: pre-commit cov examples wasm-test corpus
 
 test: ensure-exert
-	@$(EXERT) x04.unit_race
+	$(EXERT_RUN) x04.unit_race
 
 cov: ensure-exert
-	@$(EXERT) x04.cov
+	$(EXERT_RUN) x04.cov
 
 examples: ensure-exert
-	@$(EXERT) x04.examples
+	$(EXERT_RUN) x04.examples
 
 wasm-size: ensure-exert
-	@$(EXERT) x03.wasm_size
+	$(EXERT_RUN) x03.wasm_size
 
 wasm-test: ensure-exert
-	@$(EXERT) x04.wasm_node
+	$(EXERT_RUN) x04.wasm_node
 
 fuzz: ensure-exert
-	@$(EXERT) x04.fuzz
+	$(EXERT_RUN) x04.fuzz
 
 corpus: ensure-exert
-	@$(EXERT) x04.corpus
+	$(EXERT_RUN) x04.corpus
 
 seed: $(TOOL)
 	@$(TOOL) corpus -fetch-only all
