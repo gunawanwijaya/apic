@@ -82,3 +82,12 @@ test("apic.wasm strict vs partial mode and precision parity", async (t) => {
     assert.ok(sepRes.graph.nodes.length > 0);
   }
 });
+
+test("web/src zero-build ESM SDK has zero lmnop dependencies", () => {
+  const sdkDir = path.join(repoRoot, "web/src");
+  for (const name of fs.readdirSync(sdkDir)) {
+    if (!name.endsWith(".js")) continue;
+    const text = fs.readFileSync(path.join(sdkDir, name), "utf8");
+    assert.doesNotMatch(text, /from\s+["']lmnop/, `${name} must not import lmnop`);
+  }
+});

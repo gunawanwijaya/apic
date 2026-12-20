@@ -150,8 +150,8 @@ jobs:
 
       - name: Run race tests, coverage, examples, WASM & fuzz gates via exert
         run: |
-          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x04.unit_race x04.cov x04.examples x04.wasm_node x04.fuzz x05.web_lint_tsc
-          .cache/exert/bin/exert x04.web_unit
+          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x03.web_size x04.unit_race x04.cov x04.examples x04.wasm_node x04.fuzz x05.web_lint_tsc
+          .cache/exert/bin/exert x04.web_unit x04.web_cdp
 
       - name: Build & smoke-test apic CLI binary
         run: |

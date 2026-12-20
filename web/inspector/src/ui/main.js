@@ -136,11 +136,14 @@ async function handleFiles(fileList) {
   try {
     /** @type {Array<{ path: string, content: Uint8Array }>} */
     const rawEntries = [];
+    /** @type {string[]} */
+    const addedPaths = [];
     let zipCount = 0;
     for (const f of Array.from(fileList)) {
       if (f.name.toLowerCase().endsWith(".zip")) {
         const buf = await f.arrayBuffer();
-        await client.addZip(buf);
+        const zipRes = await client.addZip(buf);
+        addedPaths.push(...(zipRes?.added || []));
         zipCount++;
       } else {
         const rel = /** @type {any} */ (f).webkitRelativePath || f.name;
@@ -149,24 +152,43 @@ async function handleFiles(fileList) {
       }
     }
     if (rawEntries.length > 0) {
-      await client.send("addFiles", { entries: rawEntries });
+      const addRes = await client.send("addFiles", { entries: rawEntries });
+      addedPaths.push(...(addRes?.added || []));
     }
     const st = await client.send("getState");
     store.files = st.files || [];
-    const candidate =
-      store.files.find((f) => /\.(wsdl|ya?ml|json)$/i.test(f.path))?.path ||
-      store.files.find((f) => /\.xsd$/i.test(f.path))?.path ||
+
+    /** @param {string} p */
+    const baseName = (p) => p.split("/").pop()?.toLowerCase() || "";
+    /** @param {string[]} list */
+    const pickEntry = (list) =>
+      list.find((p) => /\.(wsdl|ya?ml|json)$/i.test(p)) ||
+      list.find((p) => /\.xsd$/i.test(p)) ||
       "";
-    const entry =
-      store.entryPath && store.files.some((f) => f.path === store.entryPath)
-        ? store.entryPath
-        : candidate;
+
+    const hasPrevEntry = Boolean(
+      store.entryPath && store.files.some((f) => f.path === store.entryPath),
+    );
+    const missingBases = new Set(store.missing.map(baseName));
+    const isHealing = Boolean(
+      hasPrevEntry &&
+        (store.status === "missing" || store.status === "partial") &&
+        addedPaths.some((p) => missingBases.has(baseName(p))),
+    );
+
+    const entry = isHealing
+      ? store.entryPath
+      : pickEntry(addedPaths) ||
+        (hasPrevEntry ? store.entryPath : "") ||
+        pickEntry(store.files.map((f) => f.path));
+
     if (entry) {
-      const res = await client.send("loadEntry", {
-        entryPath: entry,
-        target: store.target,
-        mode: store.mode,
-      });
+      if (entry !== store.entryPath) {
+        store.selectedKey = "";
+        store.selectedDetail = null;
+      }
+      const mode = isHealing && store.status === "partial" ? "partial" : store.mode;
+      const res = await client.send("loadEntry", { entryPath: entry, target: store.target, mode });
       await applyCompileResult(res);
       showToast(
         zipCount ? `Unpacked ${zipCount} zip(s) and loaded ${entry}` : `Loaded ${entry}`,
@@ -293,7 +315,6 @@ const contract = mountContractPane({
   onSkipPartial: async (missingRef) => {
     store.busy = true;
     try {
-      store.mode = "partial";
       const res = await client.send("skipAndPartial", { ref: missingRef });
       await applyCompileResult(res);
       showToast(`Skipped ${missingRef} (partial mode)`, "info");

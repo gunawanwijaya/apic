@@ -98,12 +98,25 @@ body,
   flex: none;
 }
 
-.top-left,
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .top-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: none;
+}
+
+.brand,
+.top-status {
+  flex: none;
 }
 
 .brand {
@@ -113,6 +126,8 @@ body,
 }
 
 .top-spec {
+  flex: 0 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -348,6 +363,10 @@ body,
   background: var(--warn-bg);
   border-color: var(--warn);
   color: var(--warn);
+}
+
+.top-right .ghost-btn {
+  white-space: nowrap;
 }
 
 .sm {
@@ -814,6 +833,12 @@ body,
   background: var(--bg-elev);
   border-left: 1px solid var(--border);
   z-index: 50;
+}
+
+.options-drawer[hidden],
+.options-backdrop[hidden],
+.toast[hidden] {
+  display: none;
 }
 
 .check-row {

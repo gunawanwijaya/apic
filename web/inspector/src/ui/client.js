@@ -8,8 +8,8 @@
  * }} [opts]
  */
 export function createInspectorClient(opts = {}) {
-  const wasmUrl = opts.wasmUrl || new URL("./apic.wasm", window.location.href).href;
-  const workerUrl = opts.workerUrl || new URL("./worker.min.js", window.location.href).href;
+  const wasmUrl = opts.wasmUrl || new URL("./apic.wasm", import.meta.url).href;
+  const workerUrl = opts.workerUrl || new URL("./worker.min.js", import.meta.url).href;
 
   let seq = 0;
   /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>} */
