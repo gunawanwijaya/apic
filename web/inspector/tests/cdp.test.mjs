@@ -168,24 +168,63 @@ async function captureShot(cdp, sessionId, name, beyond = false) {
   fs.writeFileSync(path.join(shotsDir, name), Buffer.from(data, "base64"));
 }
 
+async function callOnDocument(cdp, sessionId, functionDeclaration, args) {
+  const docObj = await cdp.send(
+    "Runtime.evaluate",
+    { expression: "document", returnByValue: false },
+    sessionId,
+  );
+  const objectId = docObj.result?.objectId;
+  if (docObj.exceptionDetails || !objectId) {
+    throw new Error(
+      `Failed to acquire document handle: ${docObj.exceptionDetails?.text || "no objectId"}`,
+    );
+  }
+  try {
+    const res = await cdp.send(
+      "Runtime.callFunctionOn",
+      {
+        objectId,
+        functionDeclaration,
+        arguments: args.map((value) => ({ value })),
+        returnByValue: true,
+        awaitPromise: true,
+      },
+      sessionId,
+    );
+    if (res.exceptionDetails) {
+      throw new Error(`Page call error: ${res.exceptionDetails.text}`);
+    }
+    return res.result?.value;
+  } finally {
+    cdp.send("Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
+  }
+}
+
 async function clickButtonContaining(cdp, sessionId, needle) {
-  await evalValue(
+  await callOnDocument(
     cdp,
     sessionId,
-    `Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes(${JSON.stringify(needle)}))?.click()`,
+    `function (needle) {
+      Array.from(this.querySelectorAll("button"))
+        .find((b) => b.textContent?.includes(needle))
+        ?.click();
+    }`,
+    [needle],
   );
 }
 
 async function setControlValue(cdp, sessionId, selector, value) {
-  await evalValue(
+  await callOnDocument(
     cdp,
     sessionId,
-    `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) throw new Error("missing selector: " + ${JSON.stringify(selector)});
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, ${JSON.stringify(value)});
+    `function (selector, value) {
+      const el = this.querySelector(selector);
+      if (!el) throw new Error("missing selector: " + selector);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`,
+    }`,
+    [selector, value],
   );
 }
 

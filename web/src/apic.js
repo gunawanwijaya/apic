@@ -176,11 +176,15 @@ export async function createApic(source) {
     instance = await WebAssembly.instantiate(resolvedSource, imports);
   } else if (typeof Response !== "undefined" && resolvedSource instanceof Response) {
     if (typeof WebAssembly.instantiateStreaming === "function") {
+      const fallback =
+        !resolvedSource.bodyUsed && typeof resolvedSource.clone === "function"
+          ? resolvedSource.clone()
+          : resolvedSource;
       try {
         const streamed = await WebAssembly.instantiateStreaming(resolvedSource, imports);
         instance = streamed.instance;
       } catch {
-        const bytes = await resolvedSource.arrayBuffer();
+        const bytes = await fallback.arrayBuffer();
         const compiled = await WebAssembly.compile(bytes);
         instance = await WebAssembly.instantiate(compiled, imports);
       }
