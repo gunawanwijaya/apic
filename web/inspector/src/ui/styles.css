@@ -303,6 +303,19 @@ body,
   color: var(--fg-muted);
 }
 
+.explorer-footer {
+  padding: 6px var(--pad);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  display: flex;
+  justify-content: center;
+  flex: none;
+}
+
+.explorer-footer[hidden] {
+  display: none;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

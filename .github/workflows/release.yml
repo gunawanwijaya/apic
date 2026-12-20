@@ -77,6 +77,12 @@ jobs:
           go-version-file: "go.mod"
           cache: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Cross-compile release binaries, archives & checksums
         run: |
           mkdir -p dist
@@ -108,6 +114,20 @@ jobs:
             fi
             rm -f "dist/${bin}"
           done
+
+          wasm_asset="apic_${VERSION#v}_wasip1_wasm.wasm"
+          GOOS=wasip1 GOARCH=wasm go build -trimpath \
+            -ldflags="-s -w -X main.buildVersion=${VERSION}" \
+            -buildmode=c-shared \
+            -o "dist/${wasm_asset}" ./cmd/apic
+
+          npm --prefix web ci
+          stage_dir="$(mktemp -d)"
+          node web/inspector/build.mjs --out "${stage_dir}/inspector" --with-wasm "dist/${wasm_asset}"
+          cp LICENSE "${stage_dir}/inspector/LICENSE"
+          tar -C "${stage_dir}/inspector" -czf "dist/apic_${VERSION#v}_inspector.tar.gz" .
+          rm -rf "${stage_dir}"
+
           (cd dist && sha256sum apic_* > checksums.txt)
 
       - name: Publish GitHub Release
@@ -141,7 +161,7 @@ jobs:
 
       - name: Warm Go Module Proxy
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ inputs.tag || github.ref_name }}
           PROXY_HOST: proxy.golang.org
           GH_HOST_MOD: github.com
           GOTOOLCHAIN: local

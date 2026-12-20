@@ -313,4 +313,62 @@ test("inspector engine handles strict fail-closed DAG, 4 recovery actions, BigIn
   assert.equal(clearedState.hasArena, false);
   assert.equal(clearedState.files.length, 0);
   assert.equal(clearedState.entryPath, "");
+
+  // 8. persist: true on init saves uploads immediately and hydrates across reload
+  const persistStore = new Map();
+  const persistAdapter = {
+    load: async () => Array.from(persistStore.entries()),
+    save: async (k, b) => {
+      persistStore.set(k, b);
+    },
+    remove: async (k) => {
+      persistStore.delete(k);
+    },
+    clear: async () => {
+      persistStore.clear();
+    },
+  };
+  const engA = createInspectorEngine({
+    wasmSource: fs.readFileSync(wasmPath),
+    storage: persistAdapter,
+    persist: true,
+  });
+  await engA.init();
+  await engA.loadText("saved.json", precisionSpec, { mode: "strict" });
+  assert.equal(persistStore.has("saved.json"), true);
+
+  const engB = createInspectorEngine({
+    wasmSource: fs.readFileSync(wasmPath),
+    storage: persistAdapter,
+    persist: true,
+  });
+  const reloaded = await engB.init();
+  assert.equal(reloaded.restoredFiles, 1);
+  assert.deepEqual(
+    engB.getState().files.map((f) => f.path),
+    ["saved.json"],
+  );
+
+  // 9. Explorer pagination handles >200 operations accurately
+  const manyPaths = {};
+  for (let i = 0; i < 235; i++) {
+    manyPaths[`/item/${String(i).padStart(3, "0")}`] = {
+      get: { operationId: `op_${i}`, responses: { 200: { description: "ok" } } },
+    };
+  }
+  const bigRes = await engB.loadText(
+    "many.json",
+    JSON.stringify({
+      openapi: "3.2.1",
+      info: { title: "Many", version: "1" },
+      paths: manyPaths,
+    }),
+    { mode: "strict" },
+  );
+  assert.equal(bigRes.status, "ok");
+  const p1 = engB.queryExplorer({ group: "operations", offset: 0, limit: 200 });
+  const p2 = engB.queryExplorer({ group: "operations", offset: 200, limit: 200 });
+  assert.equal(p1.total, 235);
+  assert.equal(p1.rows.length, 200);
+  assert.equal(p2.rows.length, 35);
 });

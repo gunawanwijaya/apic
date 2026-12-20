@@ -4,12 +4,23 @@
  * @param {{
  *   wasmUrl?: string,
  *   workerUrl?: string,
+ *   getPersist?: () => boolean,
  *   onProgress?: (ev: { phase: string, note?: string }) => void,
  * }} [opts]
  */
 export function createInspectorClient(opts = {}) {
-  const wasmUrl = opts.wasmUrl || new URL("./apic.wasm", import.meta.url).href;
-  const workerUrl = opts.workerUrl || new URL("./worker.min.js", import.meta.url).href;
+  const appEl = typeof document !== "undefined" ? document.getElementById("app") : null;
+  const pageBase = typeof location !== "undefined" ? location.href : import.meta.url;
+  const wasmAttr = appEl?.dataset?.wasmUrl;
+  const workerAttr = appEl?.dataset?.workerUrl;
+  const wasmUrl =
+    opts.wasmUrl ||
+    (wasmAttr ? new URL(wasmAttr, pageBase).href : new URL("./apic.wasm", import.meta.url).href);
+  const workerUrl =
+    opts.workerUrl ||
+    (workerAttr
+      ? new URL(workerAttr, pageBase).href
+      : new URL("./worker.min.js", import.meta.url).href);
 
   let seq = 0;
   /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>} */
@@ -58,7 +69,7 @@ export function createInspectorClient(opts = {}) {
   async function ensureInit() {
     if (worker && initPromise) return await initPromise;
     worker = spawn();
-    initPromise = call("init", { wasmUrl });
+    initPromise = call("init", { wasmUrl, persist: Boolean(opts.getPersist?.()) });
     return await initPromise;
   }
 

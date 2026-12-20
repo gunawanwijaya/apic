@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createApic, parseJSONPreservingBigInts } from "../src/apic.js";
+import { createApic, extractSpecJSONText, parseJSONPreservingBigInts } from "../src/apic.js";
 import { createApicWorkerBridge } from "../src/bridge.js";
 import {
   composeResolvers,
@@ -13,6 +13,16 @@ import {
 } from "../src/resolvers.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+test("createApic rejects non-OK HTTP Response and extractSpecJSONText ignores decoy strings", async () => {
+  const notFound = new Response("missing", { status: 404, statusText: "Not Found" });
+  await assert.rejects(() => createApic(notFound), /HTTP 404/);
+
+  const env =
+    '{"data":{"status":"done","source_format":"\\"spec\\":{\\"decoy\\":1}","spec":{"openapi":"3.2.1","x":9999999999999999}}}';
+  assert.equal(extractSpecJSONText(env), '{"openapi":"3.2.1","x":9999999999999999}');
+  assert.equal(extractSpecJSONText('{"data":{"status":"need","refs":["a.yaml"]}}'), "");
+});
 
 test("parseJSONPreservingBigInts preserves >53-bit ICCP CurrencyType values", () => {
   const raw = '{"max":9999999999999999,"edge":9007199254740993,"neg":-9007199254740993,"small":42}';

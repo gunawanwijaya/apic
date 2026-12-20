@@ -30,6 +30,7 @@ scope.addEventListener("message", async (ev) => {
       engine = createInspectorEngine({
         wasmSource,
         storage: createOPFSStorage(),
+        persist: Boolean(payload.persist),
         onProgress: (p) => emitProgress(p.phase, p.note),
       });
       reply(await engine.init());

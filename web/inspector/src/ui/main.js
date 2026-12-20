@@ -25,12 +25,15 @@ applyTheme(store.theme);
 applyDensity(store.density);
 
 const client = createInspectorClient({
+  getPersist: () => store.opfsPersist,
   onProgress: (p) => {
     store.progress = p.note ? `${p.phase} (${p.note})` : p.phase;
   },
 });
 
+const EXPLORER_PAGE_SIZE = 200;
 let evalSeq = 0;
+let explorerSeq = 0;
 
 /** @param {any} res */
 async function applyCompileResult(res) {
@@ -79,14 +82,36 @@ async function applyCompileResult(res) {
 }
 
 async function refreshExplorer() {
+  const seq = ++explorerSeq;
   const res = await client.send("queryExplorer", {
     group: store.explorerGroup,
     query: store.explorerQuery,
     offset: 0,
-    limit: 200,
+    limit: EXPLORER_PAGE_SIZE,
   });
-  store.explorerRows = res.rows || [];
-  store.explorerTotal = res.total || 0;
+  if (seq !== explorerSeq) return;
+  batch(() => {
+    store.explorerRows = res.rows || [];
+    store.explorerTotal = res.total || 0;
+  });
+}
+
+async function loadMoreExplorer() {
+  const seq = ++explorerSeq;
+  const offset = store.explorerRows.length;
+  if (offset >= store.explorerTotal) return;
+  const res = await client.send("queryExplorer", {
+    group: store.explorerGroup,
+    query: store.explorerQuery,
+    offset,
+    limit: EXPLORER_PAGE_SIZE,
+  });
+  if (seq !== explorerSeq) return;
+  const nextRows = res.rows || [];
+  batch(() => {
+    store.explorerRows = [...store.explorerRows, ...nextRows];
+    store.explorerTotal = res.total || 0;
+  });
 }
 
 /** @param {{ key: string, refKind: string, refIdx: number }} row */
@@ -355,6 +380,7 @@ const more = mountMorePopover({
 
 const explorer = mountExplorerPane({
   onQuery: () => void refreshExplorer(),
+  onLoadMore: () => void loadMoreExplorer(),
   onSelectRow: (row) => void selectRow(row),
   onOpenDag: () => {
     store.centerView = "dag";
@@ -583,20 +609,30 @@ effect(() => {
   const specFiles = store.files
     .map((f) => f.path)
     .filter((p) => /\.(wsdl|ya?ml|json|xsd)$/i.test(p));
-  const showSelect = specFiles.length > 1;
+  const showSelect = specFiles.length > 1 || (specFiles.length === 1 && !store.entryPath);
   entrySelect.hidden = !showSelect;
   brandSpec.hidden = showSelect;
 
   if (showSelect) {
+    const placeholder = !store.entryPath
+      ? [
+          lmn(
+            "option",
+            { value: "", selected: "selected" },
+            `Restore workspace (${specFiles.length})…`,
+          ),
+        ]
+      : [];
     entrySelect.replaceChildren(
+      ...placeholder,
       ...specFiles.map((fp) =>
         lmn("option", { value: fp, selected: fp === store.entryPath ? "selected" : undefined }, fp),
       ),
     );
-    if (store.entryPath) entrySelect.value = store.entryPath;
+    entrySelect.value = store.entryPath || "";
     entrySelect.title = store.summary
       ? `${store.summary.protocol} · ${store.summary.info.title} v${store.summary.info.version} (${store.parseMs}ms)`
-      : store.entryPath;
+      : store.entryPath || "Select a restored workspace file";
   } else if (store.summary) {
     brandSpec.textContent = `${store.summary.protocol} · ${store.summary.info.title} v${store.summary.info.version} (${store.parseMs}ms)`;
   } else if (store.entryPath) {

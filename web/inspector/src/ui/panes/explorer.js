@@ -17,6 +17,7 @@ const GROUPS = [
 /**
  * @param {{
  *   onQuery: () => void,
+ *   onLoadMore: () => void,
  *   onSelectRow: (row: { key: string, refKind: string, refIdx: number }) => void,
  *   onOpenDag: () => void,
  *   onOpenDiff: () => void,
@@ -64,6 +65,7 @@ export function mountExplorerPane(actions) {
     { class: "explorer-list", role: "listbox", "aria-label": "API entries" },
     [],
   );
+  const footerBar = lmn("div", { class: "explorer-footer", hidden: "hidden" }, []);
 
   const root = lmn("section", { class: "pane-shell explorer-pane" }, [
     lmn("div", { class: "pane-head" }, [
@@ -88,6 +90,7 @@ export function mountExplorerPane(actions) {
       alertBar,
     ]),
     listEl,
+    footerBar,
   ]);
 
   const stop = effect(() => {
@@ -98,9 +101,14 @@ export function mountExplorerPane(actions) {
       btn.setAttribute("aria-selected", String(active));
     }
 
+    const shownCount = store.explorerRows.length;
     if (store.summary) {
       const c = store.summary.counts;
-      metaLine.textContent = `${c.operations} ops · ${c.webhooks} hooks · ${c.schemas} schemas · ${c.auth} auth (${store.explorerTotal} shown)`;
+      const countText =
+        shownCount < store.explorerTotal
+          ? `${shownCount} of ${store.explorerTotal} shown`
+          : `${store.explorerTotal} shown`;
+      metaLine.textContent = `${c.operations} ops · ${c.webhooks} hooks · ${c.schemas} schemas · ${c.auth} auth (${countText})`;
     } else {
       metaLine.textContent =
         store.files.length > 0
@@ -135,6 +143,24 @@ export function mountExplorerPane(actions) {
 
     const activeKey = store.selectedKey;
     const rows = store.explorerRows;
+    const remaining = Math.max(0, store.explorerTotal - rows.length);
+    footerBar.hidden = remaining === 0;
+    if (remaining > 0) {
+      footerBar.replaceChildren(
+        lmn(
+          "button",
+          {
+            type: "button",
+            class: "ghost-btn sm",
+            do: ({ on }) => on("click", () => actions.onLoadMore()),
+          },
+          `Load more (${remaining} remaining)`,
+        ),
+      );
+    } else {
+      footerBar.replaceChildren();
+    }
+
     if (rows.length === 0) {
       const msg =
         store.status === "missing"

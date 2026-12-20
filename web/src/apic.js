@@ -175,6 +175,11 @@ export async function createApic(source) {
   } else if (resolvedSource instanceof WebAssembly.Module) {
     instance = await WebAssembly.instantiate(resolvedSource, imports);
   } else if (typeof Response !== "undefined" && resolvedSource instanceof Response) {
+    if (!resolvedSource.ok) {
+      throw new Error(
+        `apic.wasm HTTP ${resolvedSource.status} ${resolvedSource.statusText || ""}`.trim(),
+      );
+    }
     if (typeof WebAssembly.instantiateStreaming === "function") {
       const fallback =
         !resolvedSource.bodyUsed && typeof resolvedSource.clone === "function"
@@ -211,20 +216,30 @@ export async function createApic(source) {
    */
   function callRaw(opcode, payload) {
     const inputBytes = encoder.encode(JSON.stringify(payload ?? {}));
-    const inPtr = exports.alloc(inputBytes.length);
-    new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer, inPtr, inputBytes.length).set(
-      inputBytes,
-    );
+    const inPtr = inputBytes.length > 0 ? exports.alloc(inputBytes.length) : 0;
+    if (inputBytes.length > 0 && inPtr === 0) {
+      throw new Error(`apic.wasm alloc(${inputBytes.length}) failed`);
+    }
+    if (inputBytes.length > 0) {
+      new Uint8Array(
+        /** @type {WebAssembly.Memory} */ (memory).buffer,
+        inPtr,
+        inputBytes.length,
+      ).set(inputBytes);
+    }
 
     let packed;
     try {
       packed = BigInt.asUintN(64, BigInt(exports.apic_call(opcode, inPtr, inputBytes.length)));
     } finally {
-      exports.dealloc(inPtr, inputBytes.length);
+      if (inPtr !== 0) exports.dealloc(inPtr, inputBytes.length);
     }
 
     const outPtr = Number((packed >> 32n) & 0xffffffffn);
     const outLen = Number(packed & 0xffffffffn);
+    if (outPtr === 0 || outLen === 0) {
+      throw new Error(`apic.wasm returned empty output envelope for opcode ${opcode}`);
+    }
     let outBytes;
     try {
       outBytes = new Uint8Array(
@@ -356,37 +371,102 @@ export async function createApic(source) {
   };
 }
 
+/** @param {string} s @param {number} i */
+function skipJsonWs(s, i) {
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  return i;
+}
+
+/** @param {string} s @param {number} i */
+function skipJsonString(s, i) {
+  if (s[i] !== '"') return -1;
+  i++;
+  while (i < s.length) {
+    const ch = s[i++];
+    if (ch === "\\") {
+      if (i >= s.length) return -1;
+      i++;
+    } else if (ch === '"') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** @param {string} s @param {number} i */
+function skipJsonValue(s, i) {
+  i = skipJsonWs(s, i);
+  if (i >= s.length) return -1;
+  const ch = s[i];
+  if (ch === '"') return skipJsonString(s, i);
+  if (ch === "{" || ch === "[") {
+    let depth = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === '"') {
+        i = skipJsonString(s, i);
+        if (i === -1) return -1;
+        continue;
+      }
+      if (c === "{" || c === "[") depth++;
+      else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+      i++;
+    }
+    return -1;
+  }
+  while (i < s.length && !/[\s,\]}]/.test(s[i])) i++;
+  return i;
+}
+
 /**
- * Extract the exact `"spec":{...}` slice from a `done` ABI envelope string.
+ * Find the exact raw value slice of a direct property on a JSON object starting at objStart.
+ * @param {string} s
+ * @param {number} objStart
+ * @param {string} keyName
+ * @returns {{ start: number, end: number } | null}
+ */
+function findJsonObjectProp(s, objStart, keyName) {
+  let i = skipJsonWs(s, objStart);
+  if (s[i] !== "{") return null;
+  i = skipJsonWs(s, i + 1);
+  if (s[i] === "}") return null;
+  while (i < s.length) {
+    const keyEnd = skipJsonString(s, i);
+    if (keyEnd === -1) return null;
+    const key = JSON.parse(s.slice(i, keyEnd));
+    i = skipJsonWs(s, keyEnd);
+    if (s[i] !== ":") return null;
+    const valStart = skipJsonWs(s, i + 1);
+    const valEnd = skipJsonValue(s, valStart);
+    if (valEnd === -1) return null;
+    if (key === keyName) return { start: valStart, end: valEnd };
+    i = skipJsonWs(s, valEnd);
+    if (s[i] === ",") {
+      i = skipJsonWs(s, i + 1);
+      continue;
+    }
+    if (s[i] === "}") return null;
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Extract the exact top-level `data.spec` JSON object slice from a `done` ABI envelope string.
  * @param {string} rawEnvelope
  * @returns {string}
  */
-function extractSpecJSONText(rawEnvelope) {
-  const marker = '"spec":';
-  const idx = rawEnvelope.indexOf(marker);
-  if (idx === -1) return "";
-  let i = idx + marker.length;
-  while (i < rawEnvelope.length && /\s/.test(rawEnvelope[i])) i++;
-  if (rawEnvelope[i] !== "{") return "";
-
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  const start = i;
-  for (; i < rawEnvelope.length; i++) {
-    const ch = rawEnvelope[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') inStr = true;
-    else if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) return rawEnvelope.slice(start, i + 1);
-    }
-  }
-  return "";
+export function extractSpecJSONText(rawEnvelope) {
+  const dataSpan = findJsonObjectProp(rawEnvelope, 0, "data");
+  if (!dataSpan || rawEnvelope[dataSpan.start] !== "{") return "";
+  const specSpan = findJsonObjectProp(rawEnvelope, dataSpan.start, "spec");
+  if (!specSpan || rawEnvelope[specSpan.start] !== "{") return "";
+  return rawEnvelope.slice(specSpan.start, specSpan.end);
 }

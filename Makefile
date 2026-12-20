@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test web-build web-size web-cdp web-serve test cov bench fuzz stats examples corpus seed doctor hooks clean purge ensure-exert
+.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test web-build web-dist web-size web-cdp web-serve test cov bench fuzz stats examples corpus seed doctor hooks clean purge ensure-exert
 
 SHELL         := /usr/bin/env bash
 .SHELLFLAGS   := -eu -o pipefail -c
@@ -52,7 +52,7 @@ check: ensure-exert
 pre-commit: ensure-exert
 	$(EXERT_RUN) -j 0 -s dev -e pre_commit
 
-pre-release: pre-commit cov examples wasm-test corpus
+pre-release: pre-commit cov examples wasm-test web-size web-cdp corpus
 
 test: ensure-exert
 	$(EXERT_RUN) x04.unit_race
@@ -71,6 +71,9 @@ wasm-test: ensure-exert
 
 web-build:
 	@npm --prefix web run build
+
+web-dist: wasm
+	@node web/inspector/build.mjs --out .cache/exert/dist/inspector --with-wasm $(APIC_WASM)
 
 web-size: ensure-exert
 	$(EXERT_RUN) x03.web_size

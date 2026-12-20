@@ -7,8 +7,22 @@ import * as esbuild from "esbuild";
 const inspectorDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(inspectorDir, "..");
 const repoRoot = path.resolve(webDir, "..");
-const outDir = path.join(repoRoot, ".cache/exert/bundle/inspector");
 const SHELL_BUDGET_BYTES = 262144;
+
+let outDir = path.join(repoRoot, ".cache/exert/bundle/inspector");
+let withWasm = "";
+for (let i = 2; i < process.argv.length; i++) {
+  if (process.argv[i] === "--out" && process.argv[i + 1]) {
+    outDir = path.resolve(process.argv[++i]);
+  } else if (process.argv[i] === "--with-wasm" && process.argv[i + 1]) {
+    withWasm = path.resolve(process.argv[++i]);
+  }
+}
+
+/** @param {Buffer} buf */
+function shortHash(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
+}
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
@@ -42,7 +56,10 @@ if (cssRes.errors.length > 0) {
 const jsBytes = fs.readFileSync(path.join(outDir, "inspector.min.js"));
 const wkBytes = fs.readFileSync(path.join(outDir, "worker.min.js"));
 const cssBytes = fs.readFileSync(path.join(outDir, "inspector.min.css"));
-const digest = crypto
+const jsHash = shortHash(jsBytes);
+const wkHash = shortHash(wkBytes);
+const cssHash = shortHash(cssBytes);
+const shellHash = crypto
   .createHash("sha256")
   .update(jsBytes)
   .update(wkBytes)
@@ -50,10 +67,27 @@ const digest = crypto
   .digest("hex")
   .slice(0, 8);
 
+let wasmHash = shellHash;
+let wasmLen = 0;
+if (withWasm) {
+  if (!fs.existsSync(withWasm)) {
+    console.error(`ERROR: --with-wasm file not found: ${withWasm}`);
+    process.exit(1);
+  }
+  const wasmBytes = fs.readFileSync(withWasm);
+  wasmHash = shortHash(wasmBytes);
+  wasmLen = wasmBytes.byteLength;
+  fs.writeFileSync(path.join(outDir, "apic.wasm"), wasmBytes);
+}
+
 const htmlSrc = fs.readFileSync(path.join(inspectorDir, "index.html"), "utf8");
 const htmlOut = htmlSrc
-  .replace("./inspector.min.css", `./inspector.min.css?v=${digest}`)
-  .replace("./inspector.min.js", `./inspector.min.js?v=${digest}`);
+  .replace("./inspector.min.css", `./inspector.min.css?v=${cssHash}`)
+  .replace("./inspector.min.js", `./inspector.min.js?v=${jsHash}`)
+  .replace(
+    '<div id="app"></div>',
+    `<div id="app" data-worker-url="./worker.min.js?v=${wkHash}" data-wasm-url="./apic.wasm?v=${wasmHash}"></div>`,
+  );
 const htmlPath = path.join(outDir, "index.html");
 fs.writeFileSync(htmlPath, htmlOut, "utf8");
 
@@ -64,7 +98,7 @@ const totalBytes =
   cssBytes.byteLength;
 
 console.log(
-  `[inspector build] hash=${digest} html=${Buffer.byteLength(htmlOut)}B js=${jsBytes.byteLength}B worker=${wkBytes.byteLength}B css=${cssBytes.byteLength}B total=${totalBytes}B/${SHELL_BUDGET_BYTES}B`,
+  `[inspector build] out=${path.relative(repoRoot, outDir) || "."} hash=${shellHash} html=${Buffer.byteLength(htmlOut)}B js=${jsBytes.byteLength}B worker=${wkBytes.byteLength}B css=${cssBytes.byteLength}B shell=${totalBytes}B/${SHELL_BUDGET_BYTES}B${wasmLen ? ` wasm=${wasmLen}B(${wasmHash})` : ""}`,
 );
 if (totalBytes > SHELL_BUDGET_BYTES) {
   console.error(`ERROR: shell bundle exceeded ${SHELL_BUDGET_BYTES}B budget`);

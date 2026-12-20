@@ -26,12 +26,13 @@ function buildSuggestions(graph, vfs) {
  * @param {{
  *   wasmSource: BufferSource | WebAssembly.Module | Response | Promise<Response>,
  *   storage?: import("./vfs.js").StorageAdapter | null,
+ *   persist?: boolean,
  *   fetchFn?: typeof fetch,
  *   onProgress?: (ev: { phase: string, note?: string }) => void,
  * }} opts
  */
 export function createInspectorEngine(opts) {
-  const vfs = createVirtualFS({ storage: opts.storage ?? null, persist: false });
+  const vfs = createVirtualFS({ storage: opts.storage ?? null, persist: Boolean(opts.persist) });
   /** @type {Awaited<ReturnType<typeof createApic>> | null} */
   let apic = null;
   /** @type {ReturnType<typeof buildArena> | null} */
