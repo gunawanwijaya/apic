@@ -21,7 +21,7 @@ Canonical OpenAPI 3.2.1 JSON/YAML
 
 * Compilation never performs implicit directory traversal, network fetches, or credential reads.
 * External local and remote `$ref` / XSD imports route through `-resolver <cmd>` (CLI) or the `need`/`resume` host protocol (WASM ABI v2). See `examples/resolver/` for `sh`, `py`, `go`, and `mjs` implementations.
-* `x02.wasm_purity` enforces that `GOOS=wasip1 GOARCH=wasm go list` for `./cmd/apic` imports **none** of: `net/http`, `os/exec`, `internal/backend/golang`, or `internal/exert`.
+* `x02.wasm_purity` enforces that `GOOS=wasip1 GOARCH=wasm go list` for `./cmd/apic` imports **none** of: `internal/backend/*`, `internal/termui`, `internal/exert`, `go/*`, `text/template`, `html/template`, `flag`, `log/slog`, `net/http`, `os/exec`, `os/signal`, or `testing`.
 * Spec diffing (`internal/openapi/diff_*.go`) is exposed through WASM ABI v2 and the Inspector UI (not as a separate CLI subcommand).
 
 ## WSDL 1.1 / XSD 1.0 Mapping Invariants

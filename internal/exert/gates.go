@@ -358,10 +358,18 @@ func (e *env) runX02(args []string) int {
 		return 1
 	}
 	forbidden := []string{
+		"flag",
+		"go",
+		"html/template",
+		"log/slog",
 		"net/http",
 		"os/exec",
-		"github.com/gunawanwijaya/apic/internal/backend/golang",
+		"os/signal",
+		"testing",
+		"text/template",
+		"github.com/gunawanwijaya/apic/internal/backend",
 		"github.com/gunawanwijaya/apic/internal/exert",
+		"github.com/gunawanwijaya/apic/internal/termui",
 	}
 	var bad []string
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -377,7 +385,7 @@ func (e *env) runX02(args []string) int {
 		fmt.Fprintf(e.stderr, "x02: forbidden WASM deps: %s\n", strings.Join(bad, ", "))
 		return 1
 	}
-	fmt.Fprintln(e.stdout, "x02: apic wasip1 dependency graph is pure (0 net/http, 0 os/exec, 0 backend/golang)")
+	fmt.Fprintln(e.stdout, "x02: apic wasip1 dependency graph is pure (0 backend/*, 0 termui, 0 go/*, 0 template, 0 flag/slog, 0 net/http, 0 os/exec)")
 	return 0
 }
 

@@ -97,3 +97,32 @@ func TestDocsSyncWriteCheckAndErrors(t *testing.T) {
 		t.Fatalf("expected failure on missing .exert.jsonl, got %d", code)
 	}
 }
+
+func TestRunX02PurityGate(t *testing.T) {
+	dir, goroot := writeSampleRepo(t)
+	e, r, out, errOut := newTestEnv(dir, goroot)
+	listKey := "env GOOS=wasip1 GOARCH=wasm go list -f {{range .Deps}}{{.}}\n{{end}} ./cmd/apic"
+
+	r.outputs[listKey] = struct {
+		out, errOut []byte
+		err         error
+	}{out: []byte("encoding/json\nnet/url\ngithub.com/gunawanwijaya/apic/internal/wasm\n")}
+	if code := e.run([]string{"x02"}); code != 0 || !strings.Contains(out.String(), "pure") {
+		t.Fatalf("expected clean wasm graph to pass: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	r.outputs[listKey] = struct {
+		out, errOut []byte
+		err         error
+	}{out: []byte("go/format\ngithub.com/gunawanwijaya/apic/internal/termui\ngithub.com/gunawanwijaya/apic/internal/backend/golang\n")}
+	if code := e.run([]string{"x02"}); code != 1 {
+		t.Fatalf("expected polluted wasm graph to fail, got %d", code)
+	}
+	for _, want := range []string{"go/format", "internal/termui", "internal/backend/golang"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("expected stderr to report %q, got %q", want, errOut.String())
+		}
+	}
+}

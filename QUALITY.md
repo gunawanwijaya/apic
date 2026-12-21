@@ -21,7 +21,7 @@ Single source of truth for hard ceilings, verification gates, corpus targets, an
 | :--- | :--- | :--- | :--- |
 | `x00.tool_build` | `gate` | - | Build internal/exert repository gate helper |
 | `x01.deps_and_loc` | `gate` | `x00.tool_build` | Verify zero direct deps, go.mod tidy, strict Go version, gofmt, and LOC ceiling |
-| `x02.wasm_purity` | `gate` | `x00.tool_build`, `x01.deps_and_loc` | Verify apic wasip1 reactor excludes net/http, os/exec, backend/golang, and internal/exert and passes go vet |
+| `x02.wasm_purity` | `gate` | `x00.tool_build`, `x01.deps_and_loc` | Verify apic wasip1 reactor excludes codegen (backend/*, go/*, template), termui/CLI (termui, flag, slog), net/http, os/exec, and internal/exert |
 | `x04.unit_race` | `gate` | - | Run full Go race test suite with shuffled order across cmd, internal, and examples/hew |
 | `x04.web_unit` | `gate` | - | Run zero-build ESM SDK, precision, resolver, partial-mode, and Inspector worker unit tests |
 | `x05.vet_and_lint` | `gate` | `x00.tool_build`, `x01.deps_and_loc` | Run go vet and golangci-lint v2 |

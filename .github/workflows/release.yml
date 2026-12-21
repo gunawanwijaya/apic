@@ -76,8 +76,6 @@ jobs:
       contents: write
     env:
       VERSION: ${{ inputs.tag || github.ref_name }}
-      PROXY_HOST: proxy.golang.org
-      PKGGODEV_HOST: pkg.go.dev
       GH_HOST_MOD: github.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,12 +176,3 @@ jobs:
               --notes-file "${notes_file}" \
               --draft
           fi
-
-      - name: Warm Go Module Proxy
-        env:
-          VERSION: ${{ inputs.tag || github.ref_name }}
-          PROXY_HOST: proxy.golang.org
-          GH_HOST_MOD: github.com
-          GOTOOLCHAIN: local
-        run: |
-          GOPROXY="https://${PROXY_HOST}" go list -m "${GH_HOST_MOD}/${GITHUB_REPOSITORY}@${VERSION}"
