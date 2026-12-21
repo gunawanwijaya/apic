@@ -93,12 +93,13 @@ function checkNumericBound(node, bound, exclusive, side) {
  * @param {string} path
  * @param {DiagnosticIssue[]} issues
  * @param {number} [depth]
+ * @param {Set<string>} [knownKeys]
  */
-function validateAst(doc, node, rawSchema, path, issues, depth = 0) {
+function validateAst(doc, node, rawSchema, path, issues, depth = 0, knownKeys) {
   if (!rawSchema || typeof rawSchema !== "object" || depth > 48) return;
   if (typeof rawSchema.$ref === "string") {
     const target = resolveLocalPointer(doc, rawSchema.$ref);
-    if (target) validateAst(doc, node, target, path, issues, depth + 1);
+    if (target) validateAst(doc, node, target, path, issues, depth + 1, knownKeys);
     return;
   }
 
@@ -112,9 +113,20 @@ function validateAst(doc, node, rawSchema, path, issues, depth = 0) {
     });
   }
 
+  let nextKnown = knownKeys;
+  if (
+    node.kind === "object" &&
+    (Array.isArray(rawSchema.allOf) ||
+      (rawSchema.properties && (rawSchema.oneOf?.length || rawSchema.anyOf?.length)))
+  ) {
+    /** @type {Set<string>} */
+    const merged = new Set(knownKeys);
+    for (const k of Object.keys(inspectXmlSchema(doc, rawSchema).pr)) merged.add(k);
+    nextKnown = merged;
+  }
   if (Array.isArray(rawSchema.allOf)) {
     for (const branch of rawSchema.allOf) {
-      validateAst(doc, node, branch, path, issues, depth + 1);
+      validateAst(doc, node, branch, path, issues, depth + 1, nextKnown);
     }
   }
   if (Array.isArray(rawSchema.anyOf) && rawSchema.anyOf.length > 0) {
@@ -435,7 +447,11 @@ function validateAst(doc, node, rawSchema, path, issues, depth = 0) {
           start: entry.keyStart,
           end: entry.keyEnd,
         });
-      } else if (hasDefinedProps && rawSchema.additionalProperties === undefined) {
+      } else if (
+        hasDefinedProps &&
+        rawSchema.additionalProperties === undefined &&
+        !nextKnown?.has(k)
+      ) {
         issues.push({
           severity: "warn",
           path: `${path}.${k}`,
@@ -449,69 +465,366 @@ function validateAst(doc, node, rawSchema, path, issues, depth = 0) {
 }
 
 /**
- * Lightweight structural well-formedness check for XML / SOAP bodies.
- * @param {string} xmlText
- * @returns {DiagnosticIssue[]}
+ * @typedef {{
+ *   t: string,
+ *   a: Map<string, { v: string, s: number, e: number }>,
+ *   c: XmlEl[],
+ *   x: string,
+ *   s: number,
+ *   oe: number,
+ *   e: number,
+ *   te: number,
+ * }} XmlEl
  */
-export function validateXmlPayload(xmlText) {
-  const trimmed = xmlText.trim();
-  if (!trimmed) {
-    return [{ severity: "err", path: "body", msg: "XML payload is empty", start: 0, end: 0 }];
-  }
+
+/** @type {Record<string, string>} */
+const XML_ENT = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+
+/** @param {string} s */
+function decodeXml(s) {
+  return s.replace(/&(lt|gt|quot|apos|amp);/g, (m, k) => XML_ENT[/** @type {string} */ (k)] || m);
+}
+
+/** @param {string} name */
+function xmlLocal(name) {
+  const i = name.indexOf(":");
+  return i === -1 ? name : name.slice(i + 1);
+}
+
+/**
+ * Parse XML into a span-tracked element tree with well-formedness diagnostics.
+ * @param {string} xmlText
+ * @returns {{ root: XmlEl | null, error: DiagnosticIssue | null }}
+ */
+function parseXmlWithSpans(xmlText) {
+  /** @param {string} msg @param {number} start @param {number} end */
+  const fail = (msg, start, end) => ({
+    root: null,
+    error: /** @type {DiagnosticIssue} */ ({ severity: "err", path: "body", msg, start, end }),
+  });
+
+  if (!xmlText.trim()) return fail("XML payload is empty", 0, 0);
+
   const tagRe =
-    /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?(\/?)>/g;
-  /** @type {Array<{ name: string, start: number, end: number }>} */
+    /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<\/?([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
+  const attrRe = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  /** @type {XmlEl[]} */
   const stack = [];
-  let seenRoot = false;
-  let match = tagRe.exec(xmlText);
-  while (match !== null) {
-    const token = match[0];
-    if (token.startsWith("<!--") || token.startsWith("<![CDATA[") || token.startsWith("<?")) {
-      match = tagRe.exec(xmlText);
+  /** @type {XmlEl | null} */
+  let root = null;
+  let prev = 0;
+
+  for (let m = tagRe.exec(xmlText); m !== null; m = tagRe.exec(xmlText)) {
+    const gap = xmlText.slice(prev, m.index);
+    const lt = gap.indexOf("<");
+    if (lt !== -1) return fail("Malformed XML tag (missing '>')", prev + lt, m.index);
+    if (stack.length) {
+      if (gap) stack[stack.length - 1].x += decodeXml(gap);
+    } else if (gap.trim()) {
+      return fail("Unexpected text outside root XML element", prev, m.index);
+    }
+
+    const tok = m[0];
+    prev = m.index + tok.length;
+
+    if (tok.startsWith("<![CDATA[")) {
+      if (stack.length) stack[stack.length - 1].x += m[1] || "";
       continue;
     }
-    const name = match[1];
-    const isClose = token.startsWith("</");
-    const isSelf = match[2] === "/";
-    if (isClose) {
+    if (tok[1] === "!" || tok[1] === "?") continue;
+
+    const name = m[2];
+    if (tok[1] === "/") {
       const top = stack.pop();
-      if (!top || top.name !== name) {
-        return [
-          {
-            severity: "err",
-            path: "body",
-            msg: `Mismatched closing tag </${name}>`,
-            start: match.index,
-            end: match.index + token.length,
-          },
-        ];
-      }
-    } else if (!isSelf) {
-      seenRoot = true;
-      stack.push({ name, start: match.index, end: match.index + token.length });
-    } else {
-      seenRoot = true;
+      if (!top || top.t !== name) return fail(`Mismatched closing tag </${name}>`, m.index, prev);
+      top.te = m.index;
+      top.e = prev;
+      continue;
     }
-    match = tagRe.exec(xmlText);
+
+    /** @type {Map<string, { v: string, s: number, e: number }>} */
+    const a = new Map();
+    if (m[3]) {
+      const base = m.index + 1 + name.length;
+      attrRe.lastIndex = 0;
+      for (let am = attrRe.exec(m[3]); am !== null; am = attrRe.exec(m[3])) {
+        a.set(am[1], {
+          v: decodeXml(am[2] ?? am[3] ?? ""),
+          s: base + am.index,
+          e: base + am.index + am[0].length,
+        });
+      }
+    }
+
+    const isSelf = m[4] === "/";
+    /** @type {XmlEl} */
+    const el = { t: name, a, c: [], x: "", s: m.index, oe: prev, e: prev, te: prev };
+    if (stack.length) stack[stack.length - 1].c.push(el);
+    else if (root) return fail(`Multiple root XML elements (<${name}>)`, m.index, prev);
+    else root = el;
+    if (!isSelf) stack.push(el);
   }
-  if (!seenRoot) {
-    return [
-      { severity: "err", path: "body", msg: "No XML element found", start: 0, end: xmlText.length },
-    ];
+
+  const tail = xmlText.slice(prev);
+  const tlt = tail.indexOf("<");
+  if (tlt !== -1) return fail("Malformed XML tag (missing '>')", prev + tlt, xmlText.length);
+  if (!root) return fail("No XML element found", 0, xmlText.length);
+  if (stack.length) {
+    const u = stack[stack.length - 1];
+    return fail(`Unclosed XML tag <${u.t}>`, u.s, u.oe);
   }
-  if (stack.length > 0) {
-    const unclosed = stack[stack.length - 1];
-    return [
-      {
-        severity: "err",
-        path: "body",
-        msg: `Unclosed XML tag <${unclosed.name}>`,
-        start: unclosed.start,
-        end: unclosed.end,
-      },
-    ];
+  if (tail.trim()) return fail("Unexpected text outside root XML element", prev, xmlText.length);
+  return { root, error: null };
+}
+
+/**
+ * @typedef {{
+ *   ty: Set<string>,
+ *   nil: boolean,
+ *   pr: Record<string, any>,
+ *   it: any,
+ *   wr: boolean,
+ *   xn: string,
+ * }} XmlSchemaInfo
+ */
+
+/**
+ * Inspect resolved schema hints for XML->AST projection.
+ * @param {any} doc
+ * @param {any} rawSchema
+ * @param {number} [depth]
+ * @returns {XmlSchemaInfo}
+ */
+function inspectXmlSchema(doc, rawSchema, depth = 0) {
+  /** @type {XmlSchemaInfo} */
+  const info = { ty: new Set(), nil: false, pr: {}, it: null, wr: false, xn: "" };
+  if (!rawSchema || typeof rawSchema !== "object" || depth > 12) return info;
+  if (typeof rawSchema.$ref === "string") {
+    const t = resolveLocalPointer(doc, rawSchema.$ref);
+    const sub = t ? inspectXmlSchema(doc, t, depth + 1) : info;
+    if (rawSchema.xml?.name) sub.xn = rawSchema.xml.name;
+    return sub;
   }
-  return [];
+  if (rawSchema.xml?.name) info.xn = rawSchema.xml.name;
+  if (rawSchema.xml?.wrapped) info.wr = true;
+  if (rawSchema.nullable) info.nil = true;
+  const ts = Array.isArray(rawSchema.type)
+    ? rawSchema.type
+    : rawSchema.type
+      ? [rawSchema.type]
+      : [];
+  for (const t of ts) {
+    info.ty.add(String(t));
+    if (t === "null") info.nil = true;
+  }
+  if (rawSchema.properties && typeof rawSchema.properties === "object") {
+    info.ty.add("object");
+    Object.assign(info.pr, rawSchema.properties);
+  }
+  if (rawSchema.items) {
+    info.ty.add("array");
+    info.it = rawSchema.items;
+  }
+  for (const k of ["allOf", "oneOf", "anyOf"]) {
+    if (!Array.isArray(rawSchema[k])) continue;
+    for (const br of rawSchema[k]) {
+      const sub = inspectXmlSchema(doc, br, depth + 1);
+      for (const t of sub.ty) info.ty.add(t);
+      if (sub.nil) info.nil = true;
+      Object.assign(info.pr, sub.pr);
+      if (!info.it && sub.it) info.it = sub.it;
+      if (sub.wr) info.wr = true;
+    }
+  }
+  return info;
+}
+
+/**
+ * Convert XML text/attribute content to a typed JsonAstNode using schema hints.
+ * @param {string} raw
+ * @param {number} s0
+ * @param {number} s1
+ * @param {XmlSchemaInfo | null} si
+ * @returns {import("./json_span.js").JsonAstNode}
+ */
+function xmlScalar(raw, s0, s1, si) {
+  if (!si || si.ty.has("string")) return { kind: "string", value: raw, start: s0, end: s1 };
+  const tr = raw.trim();
+  if (
+    (si.ty.has("integer") || si.ty.has("number")) &&
+    /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(tr)
+  ) {
+    const isInt = INT_STR_RE.test(tr);
+    return {
+      kind: "number",
+      raw: tr,
+      numVal: Number(tr),
+      isInt,
+      intVal: isInt ? BigInt(tr) : null,
+      start: s0,
+      end: s1,
+    };
+  }
+  if (si.ty.has("boolean") && (tr === "true" || tr === "false")) {
+    return { kind: "boolean", value: tr === "true", start: s0, end: s1 };
+  }
+  return { kind: "string", value: raw, start: s0, end: s1 };
+}
+
+/**
+ * Project a parsed XML element onto a JsonAstNode so validateAst() enforces the full schema contract.
+ * @param {any} doc
+ * @param {XmlEl} el
+ * @param {any} rawSchema
+ * @param {number} [depth]
+ * @returns {import("./json_span.js").JsonAstNode}
+ */
+function xmlNodeToAst(doc, el, rawSchema, depth = 0) {
+  const info = inspectXmlSchema(doc, rawSchema);
+  if ((el.a.get("xsi:nil") || el.a.get("nil"))?.v === "true") {
+    return { kind: "null", start: el.s, end: el.oe };
+  }
+  if (
+    depth > 0 &&
+    info.nil &&
+    !el.c.length &&
+    !el.x.trim() &&
+    !el.a.size &&
+    !info.ty.has("string")
+  ) {
+    return { kind: "null", start: el.s, end: el.oe };
+  }
+  if (info.ty.has("array") && info.wr && !info.ty.has("object")) {
+    return {
+      kind: "array",
+      items: el.c.map((c) => xmlNodeToAst(doc, c, info.it, depth + 1)),
+      start: el.s,
+      end: el.e,
+    };
+  }
+
+  const isObj =
+    el.c.length > 0 || (info.ty.has("object") && (!el.x.trim() || !info.ty.has("string")));
+  if (isObj && depth < 32) {
+    /** @type {Map<string, string>} */
+    const tagMap = new Map();
+    let textKey = "";
+    for (const [k, ps] of Object.entries(info.pr)) {
+      tagMap.set(k, k);
+      const xm =
+        ps?.xml || (typeof ps?.$ref === "string" ? resolveLocalPointer(doc, ps.$ref)?.xml : null);
+      if (typeof xm?.name === "string" && xm.name) tagMap.set(xm.name, k);
+      if (xm?.nodeType === "text") textKey = k;
+    }
+
+    /** @type {Map<string, { key: string, keyStart: number, keyEnd: number, value: import("./json_span.js").JsonAstNode }>} */
+    const props = new Map();
+    /** @type {Array<{ key: string, keyStart: number, keyEnd: number }>} */
+    const dupes = [];
+
+    for (const [ak, av] of el.a.entries()) {
+      if (ak === "xmlns" || ak.startsWith("xmlns:") || ak.startsWith("xsi:")) continue;
+      const pk = tagMap.get(ak) || tagMap.get(xmlLocal(ak)) || ak;
+      const ps = info.pr[pk];
+      const pi = ps ? inspectXmlSchema(doc, ps) : null;
+      props.set(pk, {
+        key: pk,
+        keyStart: av.s,
+        keyEnd: av.e,
+        value: xmlScalar(av.v, av.s, av.e, pi),
+      });
+    }
+
+    if (textKey && !props.has(textKey) && el.x.trim()) {
+      const ps = info.pr[textKey];
+      const pi = ps ? inspectXmlSchema(doc, ps) : null;
+      const s0 = el.oe === el.e ? el.s : el.oe;
+      const s1 = Math.max(s0, el.te);
+      props.set(textKey, {
+        key: textKey,
+        keyStart: s0,
+        keyEnd: s1,
+        value: xmlScalar(el.x, s0, s1, pi),
+      });
+    }
+
+    /** @type {Map<string, XmlEl[]>} */
+    const grouped = new Map();
+    for (const ch of el.c) {
+      const loc = xmlLocal(ch.t);
+      const pk = tagMap.get(ch.t) || tagMap.get(loc) || loc;
+      const arr = grouped.get(pk) || [];
+      arr.push(ch);
+      grouped.set(pk, arr);
+    }
+
+    for (const [pk, nodes] of grouped.entries()) {
+      const ps = info.pr[pk];
+      const pi = ps ? inspectXmlSchema(doc, ps) : null;
+      if (pi?.ty.has("array") && !pi.wr) {
+        props.set(pk, {
+          key: pk,
+          keyStart: nodes[0].s,
+          keyEnd: nodes[0].oe,
+          value: {
+            kind: "array",
+            items: nodes.map((n) => xmlNodeToAst(doc, n, pi.it, depth + 1)),
+            start: nodes[0].s,
+            end: nodes[nodes.length - 1].e,
+          },
+        });
+      } else {
+        for (let i = 1; i < nodes.length; i++) {
+          dupes.push({ key: pk, keyStart: nodes[i].s, keyEnd: nodes[i].oe });
+        }
+        const n = nodes[nodes.length - 1];
+        props.set(pk, {
+          key: pk,
+          keyStart: n.s,
+          keyEnd: n.oe,
+          value: xmlNodeToAst(doc, n, ps, depth + 1),
+        });
+      }
+    }
+    return { kind: "object", props, dupes, start: el.s, end: el.oe };
+  }
+
+  const s0 = el.oe === el.e ? el.s : el.oe;
+  return xmlScalar(el.x, s0, Math.max(s0, el.te), info);
+}
+
+/**
+ * Validate XML / SOAP well-formedness and, when a schema is provided, enforce schema contract rules.
+ * @param {string} xmlText
+ * @param {any} [doc]
+ * @param {any} [rawSchema]
+ * @returns {DiagnosticIssue[]}
+ */
+export function validateXmlPayload(xmlText, doc, rawSchema) {
+  const parsed = parseXmlWithSpans(xmlText);
+  if (parsed.error) return [parsed.error];
+  if (!parsed.root || !doc || !rawSchema) return [];
+
+  const rootInfo = inspectXmlSchema(doc, rawSchema);
+  let target = parsed.root;
+  if (xmlLocal(target.t) === "Envelope" && rootInfo.xn && rootInfo.xn !== "Envelope") {
+    const bodyEl = target.c.find((c) => xmlLocal(c.t) === "Body");
+    if (bodyEl?.c[0]) target = bodyEl.c[0];
+  }
+
+  /** @type {DiagnosticIssue[]} */
+  const issues = [];
+  if (rootInfo.xn && target.t !== rootInfo.xn && xmlLocal(target.t) !== rootInfo.xn) {
+    issues.push({
+      severity: "err",
+      path: "body",
+      msg: `Expected root element <${rootInfo.xn}>, got <${target.t}>`,
+      start: target.s,
+      end: target.oe,
+    });
+  }
+  validateAst(doc, xmlNodeToAst(doc, target, rawSchema, 0), rawSchema, "body", issues);
+  return issues;
 }
 
 /**
@@ -574,7 +887,10 @@ export function validateOperationRequest(arena, op, draft) {
   const paramIssues = {};
   let authIssue = "";
 
-  if (op.security.length > 0) {
+  const authRequired =
+    op.security.length > 0 &&
+    !op.security.some((/** @type {Record<string, any>} */ r) => Object.keys(r || {}).length === 0);
+  if (authRequired) {
     const val = String(draft.authValue ?? "").trim();
     if (!val) {
       authIssue = "Required credential missing";
@@ -588,7 +904,11 @@ export function validateOperationRequest(arena, op, draft) {
 
   const ct = draft.contentType || op.requestContentType || "";
   const body = String(draft.bodyText ?? "");
-  if (op.requestRawSchema) {
+  const matchedMedia = Array.isArray(op.requestMedia)
+    ? op.requestMedia.find((/** @type {any} */ m) => m.contentType === ct)
+    : null;
+  const activeSchema = matchedMedia ? matchedMedia.rawSchema : op.requestRawSchema;
+  if (activeSchema) {
     if (!body.trim()) {
       if (op.requestRequired) {
         bodyIssues.push({
@@ -600,7 +920,7 @@ export function validateOperationRequest(arena, op, draft) {
         });
       }
     } else if (/\bxml\b/i.test(ct)) {
-      bodyIssues.push(...validateXmlPayload(body));
+      bodyIssues.push(...validateXmlPayload(body, arena.doc, activeSchema));
     } else {
       const parsed = parseJsonWithSpans(body);
       if (parsed.error) {
@@ -612,7 +932,7 @@ export function validateOperationRequest(arena, op, draft) {
           end: parsed.error.end,
         });
       } else if (parsed.value) {
-        validateAst(arena.doc, parsed.value, op.requestRawSchema, "body", bodyIssues);
+        validateAst(arena.doc, parsed.value, activeSchema, "body", bodyIssues);
       }
     }
   }

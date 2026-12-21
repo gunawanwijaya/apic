@@ -228,6 +228,13 @@ func TestConvertWSDL11FullConstructsAndImports(t *testing.T) {
 		if schemas[want] == nil {
 			t.Fatalf("missing expected schema %q in %v", want, schemas)
 		}
+		su, _ := schemas["StateUnion"].(map[string]any)
+		if _, ok := su["anyOf"]; !ok {
+			t.Fatalf("expected StateUnion to emit inclusive anyOf, got %v", su)
+		}
+		if _, ok := su["oneOf"]; ok {
+			t.Fatalf("expected StateUnion not to emit exclusive oneOf, got %v", su)
+		}
 	}
 }
 

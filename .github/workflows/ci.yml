@@ -8,6 +8,7 @@ on:
   schedule:
     - cron: "0 3 * * 1"
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +25,7 @@ jobs:
       codeql_langs: ${{ steps.filter.outputs.codeql_langs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name != 'schedule' && github.event_name != 'workflow_call'
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_call' && github.event_name != 'workflow_dispatch'
         with:
           fetch-depth: 0
 
@@ -35,7 +36,7 @@ jobs:
             echo 'codeql_langs=["go","javascript-typescript","actions"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "${{ github.event_name }}" = "workflow_call" ]; then
+          if [ "${{ github.event_name }}" = "workflow_call" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
             echo 'codeql_langs=["go","javascript-typescript","actions"]' >> "$GITHUB_OUTPUT"
             exit 0
@@ -61,16 +62,16 @@ jobs:
           js_changed=false
           actions_changed=false
           go_changed=false
-          if echo "$changed" | grep -qE '^(cmd|examples|internal)/|^(go\.mod|go\.sum|Makefile|\.golangci\.ya?ml|\.github/workflows/ci\.yml)$'; then
+          if echo "$changed" | grep -qE '^(cmd|examples|internal)/|^(go\.mod|go\.sum|Makefile|\.golangci\.ya?ml|doc\.go|\.github/workflows/ci\.yml)$'; then
             go_codeql=true
           fi
-          if echo "$changed" | grep -qE '^web/|\.github/workflows/ci\.yml$'; then
+          if echo "$changed" | grep -qE '^web/|^\.github/workflows/ci\.yml$'; then
             js_changed=true
           fi
           if echo "$changed" | grep -qE '^\.github/workflows/'; then
             actions_changed=true
           fi
-          if [ "$go_codeql" = "true" ] || [ "$js_changed" = "true" ] || echo "$changed" | grep -qE '^\.exert\.jsonl$'; then
+          if [ "$go_codeql" = "true" ] || [ "$js_changed" = "true" ] || echo "$changed" | grep -qE '^\.exert\.jsonl$|^\.github/workflows/release\.yml$'; then
             go_changed=true
           fi
 
@@ -82,6 +83,29 @@ jobs:
 
           echo "go=${go_changed}" >> "$GITHUB_OUTPUT"
           echo "codeql_langs=${langs}" >> "$GITHUB_OUTPUT"
+
+  hygiene:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Install verified exert binary
+        run: |
+          mkdir -p .cache/exert/bin
+          curl -fsSL "https://github.com/gunawanwijaya/exert/releases/download/${EXERT_VERSION}/exert-x86_64-unknown-linux-gnu" -o .cache/exert/bin/exert
+          echo "${EXERT_SHA256}  .cache/exert/bin/exert" | sha256sum -c -
+          chmod +x .cache/exert/bin/exert
+
+      - name: Validate .exert.jsonl, clean root, pinned actions, and synced docs
+        run: |
+          .cache/exert/bin/exert -n
+          .cache/exert/bin/exert -j 0 x06.pinned_actions x07.clean_root x07.docs_sync
 
   lint:
     needs: changes
@@ -102,10 +126,9 @@ jobs:
           echo "${EXERT_SHA256}  .cache/exert/bin/exert" | sha256sum -c -
           chmod +x .cache/exert/bin/exert
 
-      - name: Validate .exert.jsonl and run static gates (x01, x02, x06, x07, vet)
+      - name: Run static gates (x01, x02, vet)
         run: |
-          .cache/exert/bin/exert -n
-          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x06.pinned_actions x07.clean_root
+          .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity
           go vet ./...
 
       - name: Run golangci-lint
@@ -144,18 +167,21 @@ jobs:
           echo "${EXERT_SHA256}  .cache/exert/bin/exert" | sha256sum -c -
           chmod +x .cache/exert/bin/exert
 
-      - name: Enforce 450 LOC ceiling
+      - name: Enforce LOC ceiling
         run: |
+          out=$(.cache/exert/bin/exert x01.loc_report)
           {
             echo "### LOC Leaderboard"
             echo '```text'
-            go run ./internal/exert loc -tests=false -warn-loc=450 -fail-on-warn -color=never
+            printf '%s\n' "$out" | jq -r '.data.results["x01.loc_report"][]'
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Run race tests, coverage, examples, WASM & fuzz gates via exert
+      - name: Run race tests, coverage, examples, WASM, Inspector dist & fuzz gates via exert
         run: |
           .cache/exert/bin/exert -j 0 x01.deps_and_loc x02.wasm_purity x03.wasm_size x03.web_size x05.web_lint_tsc
+          .cache/exert/bin/exert x03.web_dist
+          .cache/exert/bin/exert x04.unit_race
           .cache/exert/bin/exert x04.web_unit
           .cache/exert/bin/exert x04.web_cdp
           .cache/exert/bin/exert x04.wasm_node
@@ -185,6 +211,27 @@ jobs:
           name: apic-linux-amd64
           path: .cache/exert/bin/apic
           retention-days: 7
+
+  corpus:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Install verified exert binary
+        run: |
+          mkdir -p .cache/exert/bin
+          curl -fsSL "https://github.com/gunawanwijaya/exert/releases/download/${EXERT_VERSION}/exert-x86_64-unknown-linux-gnu" -o .cache/exert/bin/exert
+          echo "${EXERT_SHA256}  .cache/exert/bin/exert" | sha256sum -c -
+          chmod +x .cache/exert/bin/exert
+
+      - name: Run upstream API corpus gauntlet (x04.corpus)
+        run: .cache/exert/bin/exert x04.corpus
 
   codeql:
     needs: changes

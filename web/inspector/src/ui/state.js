@@ -30,19 +30,17 @@ export const store = signal({
   theme: /** @type {"system" | "light" | "dark"} */ (
     themeOrder.includes(savedPrefs.theme) ? savedPrefs.theme : "system"
   ),
-  density: /** @type {"comfort" | "compact"} */ (
-    savedPrefs.density === "compact" ? "compact" : "comfort"
-  ),
   mode: /** @type {"strict" | "partial"} */ (savedPrefs.mode === "partial" ? "partial" : "strict"),
   target: /** @type {"3.2" | "3.1"} */ (savedPrefs.target === "3.1" ? "3.1" : "3.2"),
-  opfsPersist: Boolean(savedPrefs.opfsPersist),
+  opfsPersist: savedPrefs.opfsPersist !== undefined ? Boolean(savedPrefs.opfsPersist) : true,
   moreOpen: false,
 
   // Active workspace / compilation state
   status: /** @type {"empty" | "ok" | "partial" | "missing" | "error"} */ ("empty"),
   error: "",
   entryPath: "",
-  specText: "",
+  hasSpec: false,
+  specBytes: 0,
   parseMs: 0,
   sourceFormat: "",
   /** @type {{ protocol: string, info: { title: string, version: string, description: string }, counts: { endpoints: number, operations: number, webhooks: number, schemas: number, auth: number } } | null} */
@@ -69,12 +67,17 @@ export const store = signal({
   selectedKey: "",
   /** @type {"detail" | "dag" | "diff"} */
   centerView: "detail",
+  /** @type {"explorer" | "contract" | "composer"} */
+  mobileView: "contract",
   /** @type {any} */
   selectedDetail: null,
   openOutcome: "",
 
   // Composer state
   wireTab: /** @type {"http" | "curl" | "fetch"} */ ("http"),
+  selectedServerUrl: "",
+  selectedContentType: "",
+  selectedAuthScheme: "",
   authValue: "",
   /** @type {Record<string, string>} */
   paramValues: {},
@@ -91,13 +94,52 @@ export const store = signal({
   diffError: "",
 });
 
+const WORKSPACE_KEY = "apic.inspector.workspace.v1";
+
+/** @returns {{ entryPath: string, selectedKey: string, explorerGroup: string }} */
+export function loadLastWorkspace() {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      entryPath: typeof parsed?.entryPath === "string" ? parsed.entryPath : "",
+      selectedKey: typeof parsed?.selectedKey === "string" ? parsed.selectedKey : "",
+      explorerGroup: typeof parsed?.explorerGroup === "string" ? parsed.explorerGroup : "",
+    };
+  } catch {
+    return { entryPath: "", selectedKey: "", explorerGroup: "" };
+  }
+}
+
+/**
+ * Persist non-sensitive active workspace coordinates (never auth credentials).
+ * @param {string} entryPath
+ * @param {string} selectedKey
+ * @param {string} explorerGroup
+ */
+export function saveLastWorkspace(entryPath, selectedKey, explorerGroup) {
+  if (!entryPath) return;
+  try {
+    localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ entryPath, selectedKey, explorerGroup }));
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+export function clearLastWorkspace() {
+  try {
+    localStorage.removeItem(WORKSPACE_KEY);
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
 export function persistPrefs() {
   try {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
         theme: store.theme,
-        density: store.density,
         mode: store.mode,
         target: store.target,
         opfsPersist: store.opfsPersist,
@@ -114,7 +156,8 @@ export function resetActiveSpecState(clearFiles = false) {
     store.status = "empty";
     store.error = "";
     store.entryPath = "";
-    store.specText = "";
+    store.hasSpec = false;
+    store.specBytes = 0;
     store.parseMs = 0;
     store.sourceFormat = "";
     store.summary = null;
@@ -129,6 +172,10 @@ export function resetActiveSpecState(clearFiles = false) {
     store.selectedDetail = null;
     store.openOutcome = "";
     store.centerView = "detail";
+    store.mobileView = "contract";
+    store.selectedServerUrl = "";
+    store.selectedContentType = "";
+    store.selectedAuthScheme = "";
     store.authValue = "";
     store.paramValues = {};
     store.bodyText = "";
@@ -168,17 +215,6 @@ export function cycleTheme() {
   const idx = themeOrder.indexOf(store.theme);
   const next = themeOrder[(idx + 1) % themeOrder.length];
   applyTheme(next);
-}
-
-/** @param {"comfort" | "compact"} density */
-export function applyDensity(density) {
-  store.density = density;
-  document.documentElement.dataset.density = density;
-  persistPrefs();
-}
-
-export function toggleDensity() {
-  applyDensity(store.density === "comfort" ? "compact" : "comfort");
 }
 
 if (systemMq) {

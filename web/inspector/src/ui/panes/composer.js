@@ -6,15 +6,34 @@ import { buildCodePre, renderBackdrop } from "../highlight.js";
 import { icon } from "../icons.js";
 import { showToast, store } from "../state.js";
 
+/** @param {string} raw */
+function safeId(raw) {
+  return String(raw || "field").replace(/[^a-zA-Z0-9_-]+/g, "_");
+}
+
+/** @param {boolean} required */
+function reqDot(required) {
+  return lmn(
+    "span",
+    {
+      class: required ? "req-ico is-required" : "req-ico is-optional",
+      title: required ? "Required" : "Optional",
+      "aria-label": required ? "Required" : "Optional",
+    },
+    icon(required ? "asterisk" : "circle", required ? 11 : 10),
+  );
+}
+
 /**
  * @param {{
  *   onDraftChange: () => void,
+ *   onMobileContract: () => void,
  * }} actions
  */
 export function mountComposerPane(actions) {
   const titleEl = lmn("span", { class: "pane-title" }, "COMPOSER");
   const headRight = lmn("div", { class: "pane-head-actions" }, []);
-  const bodyEl = lmn("div", { class: "pane-scroll composer-body" }, []);
+  const bodyEl = lmn("div", { class: "pane-scroll composer-body", tabindex: "-1" }, []);
   /** @type {HTMLTextAreaElement | null} */
   let payloadTextarea = null;
   /** @type {HTMLElement | null} */
@@ -47,8 +66,23 @@ export function mountComposerPane(actions) {
     }
   }
 
+  const mobileContractBtn = lmn(
+    "button",
+    {
+      type: "button",
+      class: "ghost-btn xs mobile-only",
+      "data-mobile-nav": "contract",
+      "aria-label": "Back to Contract",
+      do: ({ on }) => on("click", () => actions.onMobileContract()),
+    },
+    [icon("arrowLeft", 13), " Contract"],
+  );
+
   const root = lmn("section", { class: "pane-shell composer-pane" }, [
-    lmn("div", { class: "pane-head" }, [titleEl, headRight]),
+    lmn("div", { class: "pane-head" }, [
+      lmn("div", { class: "pane-head-main" }, [mobileContractBtn, titleEl]),
+      headRight,
+    ]),
     bodyEl,
   ]);
 
@@ -61,14 +95,6 @@ export function mountComposerPane(actions) {
       .catch(() => showToast("Clipboard blocked by browser", "err"));
   }
 
-  /** @param {string} cmd */
-  function copyCli(cmd) {
-    navigator.clipboard
-      ?.writeText(cmd)
-      .then(() => showToast("Copied CLI command", "ok"))
-      .catch(() => showToast("Clipboard blocked", "err"));
-  }
-
   /** @param {any} op */
   function rebuildForOperation(op) {
     disposeEditorObserver();
@@ -78,25 +104,98 @@ export function mountComposerPane(actions) {
     authInputEl = null;
     authErrEl = null;
 
-    titleEl.textContent = `${op.method.toUpperCase()} ${op.path}`;
-    headRight.replaceChildren(
-      lmn(
-        "button",
-        {
-          type: "button",
-          class: "primary-btn xs",
-          do: ({ on }) => on("click", () => copySnippet()),
-        },
-        [icon("copy", 13), " Copy"],
-      ),
-    );
+    titleEl.textContent = "COMPOSER";
+    headRight.replaceChildren();
 
-    const scheme = op.securitySchemes?.[0];
+    const servers = Array.isArray(op.servers) ? op.servers : [];
+    const serverSec =
+      servers.length > 1
+        ? lmn("div", { class: "comp-section" }, [
+            lmn("div", { class: "section-label" }, "SERVER"),
+            lmn(
+              "select",
+              {
+                id: "apic-server-select",
+                name: "serverUrl",
+                class: "field-input mono",
+                "aria-label": "Target server URL",
+                do: ({ el, on }) =>
+                  on("change", () => {
+                    store.selectedServerUrl = el.value;
+                    actions.onDraftChange();
+                  }),
+              },
+              servers.map((/** @type {any} */ s) =>
+                lmn(
+                  "option",
+                  {
+                    value: s.url,
+                    selected:
+                      (store.selectedServerUrl || op.serverUrl) === s.url ? "selected" : undefined,
+                  },
+                  s.summary ? `${s.url} (${s.summary})` : s.url,
+                ),
+              ),
+            ),
+          ])
+        : "";
+
+    const schemes = op.securitySchemes || [];
+    const scheme =
+      schemes.find((/** @type {any} */ s) => s.name === store.selectedAuthScheme) || schemes[0];
     const authSec = scheme
       ? (() => {
-          const authWhere = scheme.in || scheme.scheme || scheme.type || "token";
+          /** @param {any} s */
+          const schemeWhere = (s) =>
+            s.type === "oauth2" || s.type === "openIdConnect"
+              ? "bearer"
+              : s.in || s.scheme || s.type || "token";
+          const authWhere = schemeWhere(scheme);
+          const authLabelText = lmn("span", {}, `AUTH (${scheme.name} · ${authWhere})`);
+          const authLabel = lmn("div", { class: "section-label with-ico" }, [
+            reqDot(Boolean(op.securityRequired)),
+            authLabelText,
+          ]);
+          const schemeSelect =
+            schemes.length > 1
+              ? lmn(
+                  "select",
+                  {
+                    id: "apic-auth-scheme",
+                    name: "authScheme",
+                    class: "field-input mono",
+                    "aria-label": "Auth security scheme",
+                    do: ({ el, on }) =>
+                      on("change", () => {
+                        store.selectedAuthScheme = el.value;
+                        const next =
+                          schemes.find((/** @type {any} */ s) => s.name === el.value) || schemes[0];
+                        const nextWhere = schemeWhere(next);
+                        authLabelText.textContent = `AUTH (${next.name} · ${nextWhere})`;
+                        if (authInputEl) {
+                          authInputEl.placeholder = `${nextWhere} credential…`;
+                          authInputEl.setAttribute(
+                            "aria-label",
+                            `Auth credential for ${next.name}`,
+                          );
+                        }
+                        actions.onDraftChange();
+                      }),
+                  },
+                  schemes.map((/** @type {any} */ s) =>
+                    lmn(
+                      "option",
+                      { value: s.name, selected: s.name === scheme.name ? "selected" : undefined },
+                      `${s.name} (${schemeWhere(s)})`,
+                    ),
+                  ),
+                )
+              : "";
           authInputEl = lmn("input", {
+            id: "apic-auth-cred",
+            name: "authCredential",
             type: "text",
+            autocomplete: "off",
             class: "field-input mono",
             placeholder: `${authWhere} credential…`,
             "aria-label": `Auth credential for ${scheme.name}`,
@@ -107,41 +206,51 @@ export function mountComposerPane(actions) {
                 actions.onDraftChange();
               }),
           });
-          authErrEl = lmn("div", { class: "inline-err", role: "alert" }, "");
+          authErrEl = lmn("span", { class: "inline-err", role: "alert" }, "");
           return lmn("div", { class: "comp-section" }, [
-            lmn("div", { class: "section-label" }, `AUTH (${scheme.name} · ${authWhere})`),
+            lmn("div", { class: "field-head" }, [authLabel, authErrEl]),
+            schemeSelect,
             authInputEl,
-            authErrEl,
           ]);
         })()
       : "";
 
-    const paramNodes = (op.parameters || []).map((/** @type {any} */ p) => {
-      const inp = lmn("input", {
-        type: "text",
-        class: "field-input mono",
-        placeholder: p.defaultText || p.format || p.type || "value",
-        "aria-label": `${p.in} parameter ${p.name}`,
-        value: store.paramValues[p.name] || "",
-        do: ({ el, on }) =>
-          on("input", () => {
-            store.paramValues = { ...store.paramValues, [p.name]: el.value };
-            actions.onDraftChange();
-          }),
-      });
-      const err = lmn("div", { class: "inline-err", role: "alert" }, "");
-      paramEls.set(p.name, { input: inp, err });
-      return lmn("div", { class: "param-row" }, [
-        lmn("div", { class: "param-label" }, [
-          lmn("span", { class: "flag is-opt" }, p.in),
-          lmn("span", { class: "mono" }, p.name),
-          p.required ? lmn("span", { class: "flag is-req" }, "req") : "",
-        ]),
-        inp,
-        err,
-      ]);
-    });
+    const paramNodes = (op.parameters || []).map(
+      (/** @type {any} */ p, /** @type {number} */ idx) => {
+        const pid = `apic-param-${idx}-${safeId(p.name)}`;
+        const inp = lmn("input", {
+          id: pid,
+          name: `param_${safeId(p.in)}_${safeId(p.name)}`,
+          type: "text",
+          autocomplete: "off",
+          class: "field-input mono",
+          placeholder: p.defaultText || p.format || p.type || "value",
+          "aria-label": `${p.in} parameter ${p.name}`,
+          value: store.paramValues[p.name] || "",
+          do: ({ el, on }) =>
+            on("input", () => {
+              store.paramValues = { ...store.paramValues, [p.name]: el.value };
+              actions.onDraftChange();
+            }),
+        });
+        const err = lmn("span", { class: "inline-err", role: "alert" }, "");
+        paramEls.set(p.name, { input: inp, err });
+        return lmn("div", { class: "param-row" }, [
+          lmn("div", { class: "field-head" }, [
+            lmn("label", { class: "param-label", for: pid }, [
+              reqDot(Boolean(p.required)),
+              lmn("span", { class: "flag is-opt" }, p.in),
+              lmn("span", { class: "param-name mono" }, p.name),
+            ]),
+            err,
+          ]),
+          inp,
+        ]);
+      },
+    );
 
+    const reqMedia = Array.isArray(op.requestMedia) ? op.requestMedia : [];
+    const activeCt = store.selectedContentType || op.requestContentType || "application/json";
     const payloadSec = op.requestSchema
       ? (() => {
           payloadBackdrop = lmn(
@@ -150,32 +259,85 @@ export function mountComposerPane(actions) {
             "\n",
           );
           payloadTextarea = lmn("textarea", {
+            id: "apic-payload-body",
+            name: "payloadBody",
             class: "editor-input mono",
             spellcheck: "false",
             autocomplete: "off",
             autocapitalize: "off",
-            "aria-label": `Request payload (${op.requestContentType || "json"})`,
-            value: store.bodyText,
-            do: ({ el, on }) => [
-              on("input", () => {
-                store.bodyText = el.value;
-                syncEditorScroll();
-                actions.onDraftChange();
-              }),
-              on("scroll", () => syncEditorScroll()),
-            ],
+            "aria-label": `Request payload (${activeCt})`,
+            do: ({ el, on }) => {
+              el.value = store.bodyText;
+              return [
+                on("input", () => {
+                  store.bodyText = el.value;
+                  syncEditorScroll();
+                  actions.onDraftChange();
+                }),
+                on("scroll", () => syncEditorScroll()),
+              ];
+            },
           });
           if (typeof ResizeObserver === "function") {
             const ta = payloadTextarea;
             editorResizeObserver = new ResizeObserver(() => syncEditorScroll());
             editorResizeObserver.observe(ta);
           }
+
+          const ctLabel = lmn(
+            "div",
+            { class: "section-label" },
+            reqMedia.length > 1 ? "PAYLOAD" : `PAYLOAD (${activeCt})`,
+          );
+          const ctTabs =
+            reqMedia.length > 1
+              ? lmn(
+                  "div",
+                  {
+                    class: "pill-row media-tabs",
+                    role: "tablist",
+                    "aria-label": "Request Content-Type",
+                  },
+                  reqMedia.map((/** @type {any} */ m) =>
+                    lmn(
+                      "button",
+                      {
+                        type: "button",
+                        role: "tab",
+                        class: `pill-btn mono${m.contentType === activeCt ? " is-active" : ""}`,
+                        "aria-selected": String(m.contentType === activeCt),
+                        "data-media-ct": m.contentType,
+                        do: ({ on }) =>
+                          on("click", () => {
+                            const nextCt = m.contentType;
+                            if (store.selectedContentType === nextCt) return;
+                            store.selectedContentType = nextCt;
+                            for (const btn of typeof ctTabs === "string"
+                              ? []
+                              : Array.from(ctTabs.querySelectorAll("[data-media-ct]"))) {
+                              const act = btn.getAttribute("data-media-ct") === nextCt;
+                              btn.classList.toggle("is-active", act);
+                              btn.setAttribute("aria-selected", String(act));
+                            }
+                            if (payloadTextarea) {
+                              store.bodyText = m.sampleText || "";
+                              payloadTextarea.value = store.bodyText;
+                              payloadTextarea.setAttribute(
+                                "aria-label",
+                                `Request payload (${nextCt})`,
+                              );
+                            }
+                            actions.onDraftChange();
+                          }),
+                      },
+                      m.contentType,
+                    ),
+                  ),
+                )
+              : "";
+
           return lmn("div", { class: "comp-section" }, [
-            lmn(
-              "div",
-              { class: "section-label" },
-              `PAYLOAD (${op.requestContentType || "application/json"})`,
-            ),
+            lmn("div", { class: "section-heading" }, [ctLabel, ctTabs]),
             lmn("div", { class: "editor-stack" }, [payloadBackdrop, payloadTextarea]),
           ]);
         })()
@@ -205,39 +367,18 @@ export function mountComposerPane(actions) {
       ),
     );
 
-    const cliBox = store.cli
-      ? lmn("div", { class: "comp-section cli-box" }, [
-          lmn("div", { class: "section-label" }, "EQUIVALENT APIC CLI"),
-          lmn("div", { class: "cli-line" }, [
-            lmn("code", { class: "mono" }, store.cli.convert),
-            lmn(
-              "button",
-              {
-                type: "button",
-                class: "ghost-btn xs",
-                "aria-label": "Copy apic convert command",
-                do: ({ on }) => on("click", () => copyCli(store.cli?.convert || "")),
-              },
-              icon("copy", 12),
-            ),
-          ]),
-          lmn("div", { class: "cli-line" }, [
-            lmn("code", { class: "mono" }, store.cli.generate),
-            lmn(
-              "button",
-              {
-                type: "button",
-                class: "ghost-btn xs",
-                "aria-label": "Copy apic generate command",
-                do: ({ on }) => on("click", () => copyCli(store.cli?.generate || "")),
-              },
-              icon("copy", 12),
-            ),
-          ]),
-        ])
-      : "";
+    const copyBtn = lmn(
+      "button",
+      {
+        type: "button",
+        class: "primary-btn xs",
+        do: ({ on }) => on("click", () => copySnippet()),
+      },
+      [icon("copy", 13), " Copy"],
+    );
 
     bodyEl.replaceChildren(
+      serverSec,
       authSec,
       paramNodes.length
         ? lmn("div", { class: "comp-section" }, [
@@ -247,8 +388,10 @@ export function mountComposerPane(actions) {
         : "",
       payloadSec,
       diagContainer,
-      lmn("div", { class: "comp-section" }, [wireTabs, wirePreHost]),
-      cliBox,
+      lmn("div", { class: "comp-section" }, [
+        lmn("div", { class: "wire-bar" }, [wireTabs, copyBtn]),
+        wirePreHost,
+      ]),
     );
   }
 
@@ -260,24 +403,32 @@ export function mountComposerPane(actions) {
       const msg = val?.authIssue || "";
       authInputEl.setCustomValidity(msg);
       authInputEl.setAttribute("aria-invalid", msg ? "true" : "false");
+      authInputEl.title = msg;
       authErrEl.textContent = msg;
+      authErrEl.title = msg;
     }
 
     for (const [name, pair] of paramEls.entries()) {
       const msg = val?.paramIssues?.[name] || "";
       pair.input.setCustomValidity(msg);
       pair.input.setAttribute("aria-invalid", msg ? "true" : "false");
+      pair.input.title = msg;
       pair.err.textContent = msg;
+      pair.err.title = msg;
     }
 
     const op = store.selectedDetail?.data;
-    const isXml = /\bxml\b/i.test(op?.requestContentType || "");
+    const activeCt = store.selectedContentType || op?.requestContentType || "";
+    const isXml = /\bxml\b/i.test(activeCt);
     if (payloadBackdrop) {
       const issues = isFresh ? val?.bodyIssues || [] : [];
       renderBackdrop(payloadBackdrop, store.bodyText, issues, isXml);
       syncEditorScroll();
     }
     if (payloadTextarea) {
+      if (payloadTextarea.value !== store.bodyText && document.activeElement !== payloadTextarea) {
+        payloadTextarea.value = store.bodyText;
+      }
       const hasErr = Boolean(isFresh && val?.bodyIssues?.some((i) => i.severity === "err"));
       payloadTextarea.setAttribute("aria-invalid", hasErr ? "true" : "false");
       const firstErr = isFresh ? val?.bodyIssues?.find((i) => i.severity === "err") : null;
@@ -285,11 +436,55 @@ export function mountComposerPane(actions) {
     }
 
     if (diagContainer) {
+      /** @param {number} offset */
+      const scrollTextareaToOffset = (offset) => {
+        if (!payloadTextarea || !payloadBackdrop) return;
+        const walker = document.createTreeWalker(payloadBackdrop, NodeFilter.SHOW_TEXT);
+        let pos = 0;
+        /** @type {Node | null} */
+        let targetNode = null;
+        /** @type {Node | null} */
+        let lastNode = null;
+        let localOffset = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const len = node.nodeValue?.length ?? 0;
+          lastNode = node;
+          if (pos + len > offset) {
+            targetNode = node;
+            localOffset = Math.max(0, offset - pos);
+            break;
+          }
+          pos += len;
+        }
+        if (!targetNode && lastNode) {
+          targetNode = lastNode;
+          localOffset = lastNode.nodeValue?.length ?? 0;
+        }
+        let relTop = -1;
+        if (targetNode) {
+          const len = targetNode.nodeValue?.length ?? 0;
+          const range = document.createRange();
+          range.setStart(targetNode, localOffset);
+          range.setEnd(targetNode, Math.min(localOffset + 1, len));
+          const rect = range.getClientRects()[0] || range.getBoundingClientRect();
+          if (rect.height > 0) {
+            relTop =
+              rect.top - payloadBackdrop.getBoundingClientRect().top + payloadBackdrop.scrollTop;
+          }
+        }
+        if (relTop < 0) {
+          const lh = Number.parseFloat(getComputedStyle(payloadTextarea).lineHeight) || 22;
+          relTop = (store.bodyText.slice(0, offset).split("\n").length - 1) * lh;
+        }
+        payloadTextarea.scrollTop = Math.max(0, relTop - payloadTextarea.clientHeight * 0.35);
+        syncEditorScroll();
+      };
+
       const items = isFresh ? val?.bodyIssues || [] : [];
       if (items.length === 0) {
         diagContainer.replaceChildren(
           val?.ok
-            ? lmn("div", { class: "ok-pill" }, [icon("check", 13), " Request matches contract"])
+            ? lmn("div", { class: "ok-pill" }, [icon("check", 14), " Request matches contract"])
             : "",
         );
       } else {
@@ -303,11 +498,20 @@ export function mountComposerPane(actions) {
                 do: ({ on }) =>
                   on("click", () => {
                     if (!payloadTextarea) return;
-                    payloadTextarea.focus();
-                    payloadTextarea.setSelectionRange(it.start, Math.max(it.start, it.end));
+                    const end = Math.max(it.start, it.end);
+                    payloadTextarea.focus({ preventScroll: true });
+                    payloadTextarea.setSelectionRange(it.start, end);
+                    scrollTextareaToOffset(it.start);
+                    payloadTextarea.scrollIntoView({ block: "nearest" });
                   }),
               },
-              [lmn("strong", { class: "mono" }, it.path), lmn("span", {}, it.msg)],
+              [
+                lmn("span", { class: "diag-head" }, [
+                  icon(it.severity === "err" ? "circleX" : "alert", 13),
+                  lmn("strong", { class: "mono" }, it.path),
+                ]),
+                lmn("span", {}, it.msg),
+              ],
             ),
           ),
         );
@@ -321,7 +525,15 @@ export function mountComposerPane(actions) {
         btn.setAttribute("aria-selected", String(active));
       }
       const txt = store.snippets[store.wireTab] || "";
-      wirePreHost.replaceChildren(buildCodePre(txt, "plain"));
+      const mode =
+        store.wireTab === "http"
+          ? "http"
+          : store.wireTab === "curl"
+            ? "curl"
+            : store.wireTab === "fetch"
+              ? "js"
+              : "plain";
+      wirePreHost.replaceChildren(buildCodePre(txt, mode));
     }
   }
 

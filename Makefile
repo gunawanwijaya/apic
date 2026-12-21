@@ -1,16 +1,14 @@
 .DEFAULT_GOAL := check
-.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test web-build web-dist web-size web-cdp web-serve test cov bench fuzz stats examples corpus seed doctor hooks clean purge ensure-exert
+.PHONY: validate check pre-commit pre-release build wasm wasm-size wasm-test web-build web-dist web-size web-cdp web-serve test cov bench fuzz stats examples corpus seed docs-sync docs-check doctor hooks clean purge ensure-exert
 
 SHELL         := /usr/bin/env bash
 .SHELLFLAGS   := -eu -o pipefail -c
 TOOL          := .cache/exert/bin/tool
-APIC_BIN      := .cache/exert/bin/apic
-APIC_WASM     := .cache/exert/bin/apic.wasm
 TOOL_SRCS     := $(wildcard internal/exert/*.go)
 EXERT_VERSION := v0.6.0
 EXERT_SHA256  := 3f539d6e777cf8a9b8781efa898094625304601d6df7204581d92276a341cff5
 EXERT_LOCAL   := .cache/exert/bin/exert
-EXERT         := $(shell command -v exert 2>/dev/null || ([ -x ../exert/target/release/exert ] && echo ../exert/target/release/exert) || echo $(EXERT_LOCAL))
+EXERT         ?= $(shell command -v exert 2>/dev/null || echo $(EXERT_LOCAL))
 JQ            ?= $(shell command -v jq >/dev/null 2>&1 && echo "jq -c ." || echo "cat")
 EXERT_RUN     = @bash -eu -o pipefail -c 'rc=0; "$(EXERT)" "$$@" | $(JQ) || rc=$$?; printf "\n"; exit $$rc' _
 
@@ -52,7 +50,7 @@ check: ensure-exert
 pre-commit: ensure-exert
 	$(EXERT_RUN) -j 0 -s dev -e pre_commit
 
-pre-release: pre-commit cov examples wasm-test web-size web-cdp corpus
+pre-release: pre-commit cov examples wasm-test web-size web-dist web-cdp fuzz corpus
 
 test: ensure-exert
 	$(EXERT_RUN) x04.unit_race
@@ -69,11 +67,10 @@ wasm-size: ensure-exert
 wasm-test: ensure-exert
 	$(EXERT_RUN) x04.wasm_node
 
-web-build:
-	@npm --prefix web run build
+web-build: web-size
 
-web-dist: wasm
-	@node web/inspector/build.mjs --out .cache/exert/dist/inspector --with-wasm $(APIC_WASM)
+web-dist: ensure-exert
+	$(EXERT_RUN) x03.web_dist
 
 web-size: ensure-exert
 	$(EXERT_RUN) x03.web_size
@@ -81,8 +78,11 @@ web-size: ensure-exert
 web-cdp: ensure-exert
 	$(EXERT_RUN) x04.web_cdp
 
-web-serve: web-build wasm
-	@node web/inspector/serve.mjs --port 8080
+WEB_PORT ?= 8080
+WEB_BASE ?= /inspector
+
+web-serve: web-dist
+	@node web/inspector/serve.mjs --dir .cache/exert/dist/inspector --base "$(WEB_BASE)" --port "$(WEB_PORT)"
 
 fuzz: ensure-exert
 	$(EXERT_RUN) x04.fuzz
@@ -92,6 +92,12 @@ corpus: ensure-exert
 
 seed: $(TOOL)
 	@$(TOOL) corpus -fetch-only all
+
+docs-sync: ensure-exert
+	$(EXERT_RUN) x07.docs_write
+
+docs-check: ensure-exert
+	$(EXERT_RUN) x07.docs_sync
 
 build:
 	@mkdir -p .cache/exert/bin
@@ -110,8 +116,8 @@ hooks: $(TOOL)
 bench: $(TOOL)
 	@$(TOOL) bench -sort=ns
 
-stats: $(TOOL)
-	@$(TOOL) all -pkgs="./cmd/apic/... ./internal/..." -warn-loc=450 -warn-cover=80
+stats: ensure-exert
+	$(EXERT_RUN) x05.stats
 
 clean:
 	@rm -rf .cache/exert

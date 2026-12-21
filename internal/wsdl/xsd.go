@@ -172,7 +172,7 @@ func (sc *schemaCompiler) compileSimpleType(node *xmlNode, tns string) map[strin
 		if len(branches) == 1 {
 			return branches[0].(map[string]any)
 		}
-		out := map[string]any{"oneOf": branches}
+		out := map[string]any{"anyOf": branches}
 		if doc := node.documentation(); doc != "" {
 			out["description"] = doc
 		}

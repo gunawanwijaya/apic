@@ -17,6 +17,14 @@ function emitProgress(phase, note = "") {
   scope.postMessage({ event: "progress", phase, note });
 }
 
+/** @param {any} res */
+function stripSpecText(res) {
+  if (!res || typeof res !== "object" || !("specText" in res)) return res;
+  const copy = { ...res };
+  delete copy.specText;
+  return copy;
+}
+
 scope.addEventListener("message", async (ev) => {
   const { id, cmd, payload = {} } = ev.data || {};
   /** @param {any} result @param {string | null} [error] */
@@ -53,39 +61,45 @@ scope.addEventListener("message", async (ev) => {
         return;
       case "loadText":
         reply(
-          await engine.loadText(payload.filename, payload.text, {
-            target: payload.target,
-            mode: payload.mode,
-          }),
+          stripSpecText(
+            await engine.loadText(payload.filename, payload.text, {
+              target: payload.target,
+              mode: payload.mode,
+            }),
+          ),
         );
         return;
       case "loadUrl":
         reply(
-          await engine.loadUrl(payload.url, {
-            allowHttp: Boolean(payload.allowHttp),
-            proxyUrl: payload.proxyUrl || "",
-            headers: payload.headers || {},
-            target: payload.target,
-            mode: payload.mode,
-          }),
+          stripSpecText(
+            await engine.loadUrl(payload.url, {
+              allowHttp: Boolean(payload.allowHttp),
+              proxyUrl: payload.proxyUrl || "",
+              headers: payload.headers || {},
+              target: payload.target,
+              mode: payload.mode,
+            }),
+          ),
         );
         return;
       case "loadEntry":
         reply(
-          await engine.loadEntry(payload.entryPath, {
-            target: payload.target,
-            mode: payload.mode,
-          }),
+          stripSpecText(
+            await engine.loadEntry(payload.entryPath, {
+              target: payload.target,
+              mode: payload.mode,
+            }),
+          ),
         );
         return;
       case "mapAliasAndReload":
-        reply(await engine.mapAliasAndReload(payload.missingRef, payload.targetKey));
+        reply(stripSpecText(await engine.mapAliasAndReload(payload.missingRef, payload.targetKey)));
         return;
       case "pasteInlineAndReload":
-        reply(await engine.pasteInlineAndReload(payload.missingRef, payload.text));
+        reply(stripSpecText(await engine.pasteInlineAndReload(payload.missingRef, payload.text)));
         return;
       case "skipAndPartial":
-        reply(await engine.skipAndPartial(payload.ref));
+        reply(stripSpecText(await engine.skipAndPartial(payload.ref)));
         return;
       case "queryExplorer":
         reply(engine.queryExplorer(payload));
@@ -93,11 +107,20 @@ scope.addEventListener("message", async (ev) => {
       case "inspect":
         reply(engine.inspect(payload.refKind, payload.refIdx));
         return;
+      case "inspectPointer":
+        reply(engine.inspectPointer(payload.pointer));
+        return;
       case "evaluateComposer":
         reply(engine.evaluateComposer(payload));
         return;
       case "diff":
-        reply(await engine.diff(payload.baseText, payload.headText));
+        reply(await engine.diff(payload.baseText || "", payload.headText));
+        return;
+      case "exportSpec":
+        reply(await engine.convertExport(payload?.target));
+        return;
+      case "exportGraph":
+        reply(engine.exportGraph());
         return;
       case "setPersist":
         engine.vfs.setPersist(Boolean(payload.enabled));
@@ -105,9 +128,6 @@ scope.addEventListener("message", async (ev) => {
         return;
       case "clearWorkspace":
         reply(await engine.clearWorkspace());
-        return;
-      case "clearOpfs":
-        reply(await engine.clearOpfs());
         return;
       default:
         throw new Error(`Unknown inspector worker command: ${cmd}`);

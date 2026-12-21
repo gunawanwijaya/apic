@@ -21,9 +21,8 @@ linters:
     gosec:
       excludes:
         - G104 # covered by errcheck
-        - G107 # CLI explicitly gates remote HTTP $ref / crawler fetches
         - G301 # standard 0755 output directories
-        - G304 # CLI intentionally reads user-supplied spec/shard paths
+        - G304 # CLI intentionally reads user-supplied spec/input paths
         - G306 # generated source files intentionally use 0644
   exclusions:
     presets:
@@ -32,6 +31,10 @@ linters:
       - path: _test\.go
         linters:
           - errcheck
+          - gosec
+      - path: ^examples/(hew|resolver)/
+        text: "G107:"
+        linters:
           - gosec
       - path: ^(cmd|examples/hew|examples/resolver|internal/exert)/
         text: "G703:"

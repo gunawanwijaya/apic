@@ -184,6 +184,8 @@ func (e *env) run(args []string) int {
 		return e.runExamples(args[1:])
 	case "corpus":
 		return e.runCorpus(args[1:])
+	case "docs":
+		return e.runDocs(args[1:])
 	case "version", "-v", "--version":
 		info, ok := debug.ReadBuildInfo()
 		fmt.Fprintln(e.stdout, formatVersion(info, ok, e.goVersion))
@@ -338,5 +340,6 @@ func (e *env) usage() {
   tool x07        [-dir=.]
   tool examples   [-dir=.]
   tool corpus    [-dir=.] [-cache=.cache/corpus] [-work=.cache/exert/tmp/corpus] [-refresh] [-keep] [-fetch-only] [all|petstore|stripe|github|openai|telegram|iccp]
+  tool docs       [-dir=.] [-write | -check]
   tool version`)
 }

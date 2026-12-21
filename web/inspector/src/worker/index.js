@@ -8,6 +8,8 @@ import { validateOperationRequest } from "./validate.js";
 import { createVirtualFS } from "./vfs.js";
 import { unpackZip } from "./zip.js";
 
+const textEncoder = new TextEncoder();
+
 /**
  * @param {any} graph
  * @param {ReturnType<typeof createVirtualFS>} vfs
@@ -104,6 +106,8 @@ export function createInspectorEngine(opts) {
             info: arena.info,
             counts: arena.counts,
           },
+          hasSpec: true,
+          specBytes: textEncoder.encode(activeSpecText).byteLength,
           specText: activeSpecText,
           cli: formatApicCLI({
             entryPath,
@@ -139,6 +143,8 @@ export function createInspectorEngine(opts) {
             graph: diag.graph,
             suggestions: buildSuggestions(diag.graph, vfs),
             summary: null,
+            hasSpec: false,
+            specBytes: 0,
             specText: "",
             cli: formatApicCLI({ entryPath, target, partial: true, hasExternalRefs: true }),
             memoryBytes: inst.memoryBytes(),
@@ -179,6 +185,8 @@ export function createInspectorEngine(opts) {
         info: arena.info,
         counts: arena.counts,
       },
+      hasSpec: true,
+      specBytes: textEncoder.encode(activeSpecText).byteLength,
       specText: activeSpecText,
       cli: formatApicCLI({
         entryPath,
@@ -273,6 +281,11 @@ export function createInspectorEngine(opts) {
       if (!arena) throw new Error("No normalized spec loaded");
       return arena.inspect(refKind, refIdx);
     },
+    /** @param {string} pointer */
+    inspectPointer(pointer) {
+      if (!arena) throw new Error("No normalized spec loaded");
+      return arena.inspectPointer(pointer);
+    },
     /**
      * @param {{
      *   direction?: "operation" | "webhook",
@@ -283,6 +296,7 @@ export function createInspectorEngine(opts) {
      *   authValue?: string,
      *   authHeader?: { name: string, value: string } | null,
      *   authQuery?: { name: string, value: string } | null,
+     *   authCookie?: { name: string, value: string } | null,
      *   serverUrl?: string,
      * }} req
      */
@@ -305,6 +319,7 @@ export function createInspectorEngine(opts) {
         paramValues: req.params,
         authHeader: req.authHeader ?? null,
         authQuery: req.authQuery ?? null,
+        authCookie: req.authCookie ?? null,
         contentType: req.contentType || op.requestContentType,
         bodyText: req.bodyText,
       });
@@ -313,19 +328,58 @@ export function createInspectorEngine(opts) {
     /** @param {string} baseText @param {string} headText */
     async diff(baseText, headText) {
       const inst = await ensureApic();
-      return inst.diff(baseText, headText);
+      const base = String(baseText || "").trim() ? baseText : activeSpecText;
+      if (!base) {
+        throw new Error("No base specification loaded for diff");
+      }
+      return inst.diff(base, headText);
+    },
+    exportSpec() {
+      if (!activeSpecText) throw new Error("No normalized spec loaded");
+      const stem = (activeEntry.split("/").pop() || "spec").replace(/\.[^.]+$/, "");
+      return {
+        filename: `${stem}.openapi.json`,
+        text: activeSpecText,
+      };
+    },
+    /** @param {string} [target] */
+    async convertExport(target) {
+      if (!activeSpecText || !activeEntry) throw new Error("No normalized spec loaded");
+      const want = target || activeTarget;
+      if (want === activeTarget) {
+        return this.exportSpec();
+      }
+      const inst = await ensureApic();
+      const input = vfs.readText(activeEntry);
+      const resolve = (/** @type {string} */ ref) => vfs.resolveText(ref, activeEntry);
+      const res = await inst.normalize(input, {
+        target: want,
+        baseRef: activeEntry,
+        partial: activeMode === "partial",
+        resolve,
+      });
+      const stem = (activeEntry.split("/").pop() || "spec").replace(/\.[^.]+$/, "");
+      return {
+        filename: `${stem}.openapi.json`,
+        text: res.specText,
+      };
+    },
+    exportGraph() {
+      if (!activeGraph) throw new Error("No dependency graph active");
+      const stem = (activeEntry.split("/").pop() || "spec").replace(/\.[^.]+$/, "");
+      return {
+        filename: `${stem}.dag.json`,
+        text: JSON.stringify(activeGraph, null, 2),
+      };
     },
     async clearWorkspace() {
       await vfs.clear();
+      await vfs.clearStorage();
       arena = null;
       activeEntry = "";
       activeSpecText = "";
       activeGraph = null;
       return { cleared: true, files: vfs.list() };
-    },
-    async clearOpfs() {
-      await vfs.clearStorage();
-      return { cleared: true };
     },
   };
 }

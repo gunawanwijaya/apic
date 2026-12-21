@@ -169,13 +169,34 @@ test("XML check and raw-string wire snippets preserve >53-bit integers", () => {
   assert.ok(snips.curl.includes("9999999999999999"));
   assert.ok(snips.fetch.includes("9999999999999999"));
 
+  // BigInt body stays a raw template literal in fetch() (never rounded by JS literal parser)
+  assert.ok(!snips.fetch.includes("JSON.stringify("));
+
+  // Safe-integer JSON body emits readable JSON.stringify({...}) in fetch() and preserves relative server URLs in HTTP
+  const safeSnips = formatWireSnippets({
+    method: "put",
+    serverUrl: "/api/v3",
+    path: "/pet",
+    contentType: "application/json",
+    bodyText: '{"id":10,"name":"doggie"}',
+  });
+  assert.ok(safeSnips.http.includes("PUT /api/v3/pet HTTP/1.1"));
+  assert.ok(safeSnips.fetch.includes("JSON.stringify({"));
+
   const qSnips = formatWireSnippets({
     method: "get",
     serverUrl: "https://api.example.test",
     path: "/items",
+    parameters: [
+      { name: "rawQs", in: "querystring" },
+      { name: "session", in: "cookie" },
+    ],
+    paramValues: { rawQs: "?filter=a:1&sort=-id", session: "s_9" },
     authQuery: { name: "api_key", value: "k_123" },
+    authCookie: { name: "auth_tok", value: "t_7" },
   });
-  assert.ok(qSnips.http.includes("/items?api_key=k_123 HTTP/1.1"));
+  assert.ok(qSnips.http.includes("/items?filter=a:1&sort=-id&api_key=k_123 HTTP/1.1"));
+  assert.ok(qSnips.http.includes("Cookie: auth_tok=t_7; session=s_9"));
   assert.ok(qSnips.curl.includes("api_key=k_123"));
   assert.ok(qSnips.fetch.includes("api_key=k_123"));
 
@@ -371,4 +392,121 @@ test("inspector engine handles strict fail-closed DAG, 4 recovery actions, BigIn
   assert.equal(p1.total, 235);
   assert.equal(p1.rows.length, 200);
   assert.equal(p2.rows.length, 35);
+
+  // 10. exportSpec, active-base diff, empty-base diff guard, and OAS 3.2 additionalOperations
+  const exported = engB.exportSpec();
+  assert.equal(exported.filename, "many.openapi.json");
+  assert.ok(exported.text.includes('"openapi":"3.2.1"'));
+
+  const diffOut = await engB.diff(
+    "",
+    JSON.stringify({
+      openapi: "3.2.1",
+      info: { title: "Many", version: "2" },
+      paths: {},
+    }),
+  );
+  assert.equal(diffOut.has_breaking, true);
+
+  const oas32Spec = JSON.stringify({
+    openapi: "3.2.1",
+    info: { title: "Oas32", version: "1.0.0" },
+    servers: [{ url: "https://oas32.example.test" }],
+    components: {
+      securitySchemes: {
+        oauth: {
+          type: "oauth2",
+          flows: {
+            clientCredentials: {
+              tokenUrl: "https://oas32.example.test/oauth/token",
+              scopes: {},
+            },
+          },
+        },
+        cookieKey: { type: "apiKey", in: "cookie", name: "sid" },
+      },
+    },
+    paths: {
+      "/cache": {
+        additionalOperations: {
+          PURGE: {
+            operationId: "purgeCache",
+            security: [{ oauth: [] }, { cookieKey: [] }],
+            parameters: [
+              { name: "rawFilter", in: "querystring", schema: { type: "string" } },
+              { name: "region", in: "cookie", schema: { type: "string" } },
+            ],
+            responses: { 200: { description: "purged" } },
+          },
+        },
+      },
+    },
+  });
+  const oas32Res = await engB.loadText("oas32.json", oas32Spec, { mode: "strict" });
+  assert.equal(oas32Res.status, "ok");
+  assert.equal(oas32Res.summary?.counts.operations, 1);
+  const inspected32 = engB.inspect("operation", 0);
+  assert.equal(inspected32.data.method, "purge");
+  assert.equal(inspected32.data.securitySchemes.length, 2);
+
+  // 11. Lazy inspectPointer for inline structs/arrays, response headers, and optional auth {}
+  const nestedSpec = JSON.stringify({
+    openapi: "3.2.1",
+    info: { title: "Nested", version: "1" },
+    components: {
+      securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+      schemas: {
+        Tag: {
+          type: "object",
+          required: ["name"],
+          properties: { name: { type: "string", description: "Tag label" } },
+        },
+      },
+    },
+    paths: {
+      "/items": {
+        get: {
+          operationId: "listItems",
+          security: [{}, { bearer: [] }],
+          responses: {
+            200: {
+              description: "Items",
+              headers: { Link: { description: "Pagination link", schema: { type: "string" } } },
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        id: { type: "string", description: "Item ID" },
+                        tag: { $ref: "#/components/schemas/Tag" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  await engB.loadText("nested.json", nestedSpec, { mode: "strict" });
+  const nestedOp = engB.inspect("operation", 0);
+  assert.equal(nestedOp.data.securityRequired, false);
+  assert.equal(nestedOp.data.responses[0].headers[0].name, "Link");
+  assert.equal(nestedOp.data.responses[0].schema.arrayItem.summary.fields.length, 2);
+  const tagField = nestedOp.data.responses[0].schema.arrayItem.summary.fields[1];
+  assert.equal(tagField.expandPtr, "#/components/schemas/Tag");
+  const expandedTag = engB.inspectPointer(tagField.expandPtr);
+  assert.equal(expandedTag.fields[0].name, "name");
+  assert.equal(expandedTag.fields[0].description, "Tag label");
+
+  const optAuthEval = engB.evaluateComposer({ opIdx: 0, authValue: "" });
+  assert.equal(optAuthEval.validation.authIssue, "");
+
+  await engB.clearWorkspace();
+  await assert.rejects(() => engB.diff("", oas32Spec), /No base specification loaded/);
+  assert.throws(() => engB.exportSpec(), /No normalized spec loaded/);
 });

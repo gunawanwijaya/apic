@@ -31,6 +31,7 @@ var allowedRootEntries = map[string]bool{
 	"Makefile":      true,
 	"QUALITY.md":    true,
 	"README.md":     true,
+	"assets":        true,
 	"cmd":           true,
 	"doc.go":        true,
 	"docs":          true,

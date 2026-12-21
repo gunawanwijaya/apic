@@ -1,5 +1,58 @@
 // @ts-check
 
+import { parseJsonWithSpans } from "./json_span.js";
+
+const MAX_SAFE_BIGINT = 9007199254740991n;
+const MIN_SAFE_BIGINT = -9007199254740991n;
+
+/**
+ * Return true if a JSON AST contains any >53-bit integer or duplicate key
+ * that would lose fidelity under JS literal / JSON.stringify evaluation.
+ * @param {import("./json_span.js").JsonAstNode} node
+ * @returns {boolean}
+ */
+function hasUnsafeJsJsonLiteral(node) {
+  if (node.kind === "number") {
+    if (node.isInt && node.intVal !== null) {
+      return node.intVal > MAX_SAFE_BIGINT || node.intVal < MIN_SAFE_BIGINT;
+    }
+    return false;
+  }
+  if (node.kind === "array") {
+    return node.items.some(hasUnsafeJsJsonLiteral);
+  }
+  if (node.kind === "object") {
+    if (node.dupes.length > 0) return true;
+    for (const entry of node.props.values()) {
+      if (hasUnsafeJsJsonLiteral(entry.value)) return true;
+    }
+  }
+  return false;
+}
+
+/** @param {string} str */
+function escapeTemplateLiteral(str) {
+  return str.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
+}
+
+/**
+ * Format fetch() body: pretty JSON.stringify({...}) for safe-int JSON,
+ * or a readable multi-line template literal for >53-bit integers, XML, or invalid drafts.
+ * @param {string} bodyText
+ * @param {string} [contentType]
+ */
+function formatFetchBodyLine(bodyText, contentType = "") {
+  const raw = String(bodyText);
+  if (!/\bxml\b/i.test(contentType)) {
+    const parsed = parseJsonWithSpans(raw);
+    if (!parsed.error && parsed.value && !hasUnsafeJsJsonLiteral(parsed.value)) {
+      const pretty = JSON.stringify(JSON.parse(raw), null, 2).replace(/\n/g, "\n  ");
+      return `  body: JSON.stringify(${pretty}),`;
+    }
+  }
+  return `  body: \`${escapeTemplateLiteral(raw)}\`,`;
+}
+
 /**
  * POSIX single-quote escaping preserving raw UTF-8 strings verbatim.
  * @param {string} str
@@ -28,6 +81,8 @@ export function buildRequestUrl(
   const base = (serverUrl || "https://api.example.test").replace(/\/$/, "");
   let resolvedPath = pathTemplate || "/";
   const qs = new URLSearchParams();
+  /** @type {string[]} */
+  const rawQueryParts = [];
 
   for (const p of parameters || []) {
     const val = paramValues?.[p.name];
@@ -36,12 +91,17 @@ export function buildRequestUrl(
       resolvedPath = resolvedPath.replace(`{${p.name}}`, encodeURIComponent(val));
     } else if (p.in === "query") {
       qs.append(p.name, val);
+    } else if (p.in === "querystring") {
+      const trimmed = val.replace(/^\?+/, "");
+      if (trimmed) rawQueryParts.push(trimmed);
     }
   }
   if (authQuery?.name && authQuery?.value) {
     qs.append(authQuery.name, authQuery.value);
   }
-  const query = qs.toString();
+  const qsStr = qs.toString();
+  if (qsStr) rawQueryParts.push(qsStr);
+  const query = rawQueryParts.join("&");
   return `${base}${resolvedPath}${query ? `?${query}` : ""}`;
 }
 
@@ -56,6 +116,7 @@ export function buildRequestUrl(
  *   paramValues?: Record<string, string>,
  *   authHeader?: { name: string, value: string } | null,
  *   authQuery?: { name: string, value: string } | null,
+ *   authCookie?: { name: string, value: string } | null,
  *   contentType?: string,
  *   bodyText?: string,
  * }} req
@@ -71,7 +132,9 @@ export function formatWireSnippets(req) {
   );
   let parsedUrl;
   try {
-    parsedUrl = new URL(fullUrl);
+    parsedUrl = fullUrl.startsWith("/")
+      ? new URL(fullUrl, "https://api.example.test")
+      : new URL(fullUrl);
   } catch {
     parsedUrl = new URL("https://api.example.test/");
   }
@@ -81,10 +144,22 @@ export function formatWireSnippets(req) {
   if (req.authHeader?.name && req.authHeader?.value) {
     headers.push([req.authHeader.name, req.authHeader.value]);
   }
+  /** @type {string[]} */
+  const cookies = [];
+  if (req.authCookie?.name && req.authCookie?.value) {
+    cookies.push(`${req.authCookie.name}=${req.authCookie.value}`);
+  }
   for (const p of req.parameters || []) {
-    if (p.in === "header" && req.paramValues?.[p.name]) {
-      headers.push([p.name, req.paramValues[p.name]]);
+    const val = req.paramValues?.[p.name];
+    if (!val) continue;
+    if (p.in === "header") {
+      headers.push([p.name, val]);
+    } else if (p.in === "cookie") {
+      cookies.push(`${p.name}=${val}`);
     }
+  }
+  if (cookies.length > 0) {
+    headers.push(["Cookie", cookies.join("; ")]);
   }
   const hasBody = method !== "GET" && method !== "HEAD" && Boolean(req.bodyText);
   if (hasBody && req.contentType) {
@@ -119,7 +194,7 @@ export function formatWireSnippets(req) {
     fetchLines.push(`  headers: ${JSON.stringify(headerObj, null, 2).replace(/\n/g, "\n  ")},`);
   }
   if (hasBody) {
-    fetchLines.push(`  body: ${JSON.stringify(String(req.bodyText))},`);
+    fetchLines.push(formatFetchBodyLine(String(req.bodyText), req.contentType));
   }
   fetchLines.push("});");
 

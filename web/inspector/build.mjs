@@ -7,16 +7,47 @@ import * as esbuild from "esbuild";
 const inspectorDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(inspectorDir, "..");
 const repoRoot = path.resolve(webDir, "..");
-const SHELL_BUDGET_BYTES = 262144;
+
+/**
+ * Fallback to .exert.jsonl budget_web_shell_bytes when invoked outside exert.
+ * @param {string} root
+ * @returns {number}
+ */
+function readBudgetFromExert(root) {
+  const exertPath = path.join(root, ".exert.jsonl");
+  if (!fs.existsSync(exertPath)) return 0;
+  for (const line of fs.readFileSync(exertPath, "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const row = JSON.parse(trimmed);
+    if (row.kind === "fact" && row.id === "budget_web_shell_bytes") {
+      const n = Number(row.default);
+      if (Number.isInteger(n) && n > 0) return n;
+    }
+  }
+  return 0;
+}
 
 let outDir = path.join(repoRoot, ".cache/exert/bundle/inspector");
 let withWasm = "";
+let shellBudgetBytes = 0;
 for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i] === "--out" && process.argv[i + 1]) {
     outDir = path.resolve(process.argv[++i]);
   } else if (process.argv[i] === "--with-wasm" && process.argv[i + 1]) {
     withWasm = path.resolve(process.argv[++i]);
+  } else if (process.argv[i] === "--budget" && process.argv[i + 1]) {
+    shellBudgetBytes = Number.parseInt(process.argv[++i], 10);
   }
+}
+if (!Number.isInteger(shellBudgetBytes) || shellBudgetBytes <= 0) {
+  shellBudgetBytes = readBudgetFromExert(repoRoot);
+}
+if (!Number.isInteger(shellBudgetBytes) || shellBudgetBytes <= 0) {
+  console.error(
+    "ERROR: missing shell budget (--budget <bytes> or .exert.jsonl budget_web_shell_bytes)",
+  );
+  process.exit(1);
 }
 
 /** @param {Buffer} buf */
@@ -98,9 +129,9 @@ const totalBytes =
   cssBytes.byteLength;
 
 console.log(
-  `[inspector build] out=${path.relative(repoRoot, outDir) || "."} hash=${shellHash} html=${Buffer.byteLength(htmlOut)}B js=${jsBytes.byteLength}B worker=${wkBytes.byteLength}B css=${cssBytes.byteLength}B shell=${totalBytes}B/${SHELL_BUDGET_BYTES}B${wasmLen ? ` wasm=${wasmLen}B(${wasmHash})` : ""}`,
+  `[inspector build] out=${path.relative(repoRoot, outDir) || "."} hash=${shellHash} html=${Buffer.byteLength(htmlOut)}B js=${jsBytes.byteLength}B worker=${wkBytes.byteLength}B css=${cssBytes.byteLength}B shell=${totalBytes}B/${shellBudgetBytes}B${wasmLen ? ` wasm=${wasmLen}B(${wasmHash})` : ""}`,
 );
-if (totalBytes > SHELL_BUDGET_BYTES) {
-  console.error(`ERROR: shell bundle exceeded ${SHELL_BUDGET_BYTES}B budget`);
+if (totalBytes > shellBudgetBytes) {
+  console.error(`ERROR: shell bundle exceeded ${shellBudgetBytes}B budget`);
   process.exit(1);
 }

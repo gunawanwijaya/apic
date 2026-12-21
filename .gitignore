@@ -1,8 +1,12 @@
 /.cache/
+/dist/
 
-# Generated test outputs (never tracked in compiler repo)
-*_gen.*
+# Generated test/compiler outputs (never tracked in compiler repo)
+*_gen.go
 *_gen_test.go
+*_gen.json
+*_gen.yaml
+*_gen.yml
 
 # Web devDependencies
 web/node_modules/

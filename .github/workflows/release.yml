@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -27,8 +27,13 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Verify tagged commit is on main and passed CI
+      - name: Validate release tag format, main ancestry, and completed CI jobs
         run: |
+          if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version tag '${VERSION}' (expected vX.Y.Z or vX.Y.Z-prerelease)."
+            exit 1
+          fi
+
           RELEASE_SHA=$(git rev-parse HEAD)
           echo "Checking release gate for ${VERSION} (${RELEASE_SHA})"
 
@@ -39,28 +44,36 @@ jobs:
             exit 1
           fi
 
-          # 2. Ensure ci.yml has a completed successful run for this exact commit SHA
+          # 2. Require a non-schedule ci.yml run for this exact SHA with hygiene, lint, and test all succeeded (not skipped)
           runs_json=$(gh api \
             "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RELEASE_SHA}&per_page=20")
 
-          passed=$(echo "${runs_json}" | jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
-          if [ "${passed}" -gt 0 ]; then
-            echo "CI gate passed: found ${passed} successful ci.yml run(s) for ${RELEASE_SHA}."
-            exit 0
-          fi
+          candidates=$(echo "${runs_json}" | jq -r '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and .event != "schedule") | .id')
+          for run_id in $candidates; do
+            jobs_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100")
+            hygiene_ok=$(echo "${jobs_json}" | jq '[.jobs[] | select(.name == "hygiene" and .conclusion == "success")] | length')
+            lint_ok=$(echo "${jobs_json}" | jq '[.jobs[] | select(.name == "lint" and .conclusion == "success")] | length')
+            test_ok=$(echo "${jobs_json}" | jq '[.jobs[] | select(.name == "test" and .conclusion == "success")] | length')
+            if [ "${hygiene_ok}" -gt 0 ] && [ "${lint_ok}" -gt 0 ] && [ "${test_ok}" -gt 0 ]; then
+              echo "CI gate passed: run ${run_id} completed hygiene, lint, and test for ${RELEASE_SHA}."
+              exit 0
+            fi
+          done
 
-          in_prog=$(echo "${runs_json}" | jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          in_prog=$(echo "${runs_json}" | jq '[.workflow_runs[] | select(.status != "completed" and .event != "schedule")] | length')
           if [ "${in_prog}" -gt 0 ]; then
             echo "::error::ci.yml is still running for ${RELEASE_SHA}. Wait for CI to pass on main, then re-run this release workflow."
             exit 1
           fi
 
-          echo "::error::No passing ci.yml workflow run found for commit ${RELEASE_SHA}. Ensure CI is green on main before tagging."
+          echo "::error::No passing non-schedule ci.yml run with hygiene, lint, and test succeeded for ${RELEASE_SHA}. Trigger ci.yml via workflow_dispatch on main if the tagged commit only modified docs."
           exit 1
 
   publish:
     needs: ci-gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       VERSION: ${{ inputs.tag || github.ref_name }}
       PROXY_HOST: proxy.golang.org
@@ -124,13 +137,13 @@ jobs:
           npm --prefix web ci
           stage_dir="$(mktemp -d)"
           node web/inspector/build.mjs --out "${stage_dir}/inspector" --with-wasm "dist/${wasm_asset}"
-          cp LICENSE "${stage_dir}/inspector/LICENSE"
+          cp LICENSE README.md "${stage_dir}/inspector/"
           tar -C "${stage_dir}/inspector" -czf "dist/apic_${VERSION#v}_inspector.tar.gz" .
           rm -rf "${stage_dir}"
 
           (cd dist && sha256sum apic_* > checksums.txt)
 
-      - name: Publish GitHub Release
+      - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -143,20 +156,28 @@ jobs:
             "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}" \
             "${GH_HOST_MOD}" "${GITHUB_REPOSITORY}" "${VERSION}")
 
+          notes_file="$(mktemp)"
+          trap 'rm -f "${notes_file}"' EXIT
+          gen_body=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${VERSION}" \
+            -q .body 2>/dev/null || true)
+          {
+            if [ -n "${tag_notes}" ]; then
+              printf '%s\n\n' "${tag_notes}"
+            fi
+            if [ -n "${gen_body}" ]; then
+              printf '%s' "${gen_body}"
+            fi
+            printf '%s' "${notes_footer}"
+          } > "${notes_file}"
+
           if gh release view "${VERSION}" >/dev/null 2>&1; then
             gh release upload "${VERSION}" dist/* --clobber
           else
             gh release create "${VERSION}" dist/* \
               --title "${VERSION}" \
-              --generate-notes \
-              --latest
-            existing_body=$(gh release view "${VERSION}" --json body -q .body)
-            {
-              if [ -n "${tag_notes}" ]; then
-                printf '%s\n\n' "${tag_notes}"
-              fi
-              printf '%s%s' "${existing_body}" "${notes_footer}"
-            } | gh release edit "${VERSION}" --notes-file -
+              --notes-file "${notes_file}" \
+              --draft
           fi
 
       - name: Warm Go Module Proxy
