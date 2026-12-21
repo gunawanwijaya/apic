@@ -12,16 +12,12 @@ make web-cdp     # fail-closed headless Chromium CDP regression suite (7 checks)
 ```
 
 <!-- inspector.md -->
-- **Shell budget (`budget_web_shell_bytes`):** `<= 294,912 B` (`288 KiB`) across `html + js + worker + css`, excluding `apic.wasm`.
+- **Shell budget (`budget_web_shell_bytes`):** `<= 294,912 B` (`288 KiB`) for self-contained `inspector.min.html` (inlined CSS, UI JS, and `Blob` Worker), excluding `apic.wasm`.
 - **WASM reactor budgets (`budget_wasm_raw_bytes` / `budget_wasm_gzip_bytes`):** `<= 6,815,744 B` (`6.5 MiB`) raw, `<= 1,887,437 B` (`1.8 MiB`) gzip-9.
 <!-- /inspector.md -->
 
-* **Release artifact:** `apic_<version>_inspector.tar.gz` bundles the static shell, `apic_<version>_wasip1_wasm.wasm`, `LICENSE`, and `README.md`.
-* **CSP (`web/inspector/index.html`):**
-
-```text
-default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http:; base-uri 'none'; form-action 'none'; object-src 'none';
-```
+* **Release artifacts:** Two flat drop-in files — self-contained `inspector.min.html` (inlined CSS, UI JS, and `Blob` Worker; zero `.js`/`.css` sidecars) and `apic.wasm`.
+* **CSP (`inspector.min.html`):** `build.mjs` computes a SHA-256 digest of the inlined module script and emits `script-src 'sha256-<base64>' 'wasm-unsafe-eval'; worker-src 'self' blob:;` alongside `default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http:; base-uri 'none'; form-action 'none'; object-src 'none';`.
 
 ## Persistence & Navigation
 

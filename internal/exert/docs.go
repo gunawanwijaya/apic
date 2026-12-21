@@ -39,7 +39,7 @@ var budgetMeta = map[string][2]string{
 	"budget_min_total_cov":   {"Statement coverage overall (`-race`)", "`x04.cov`"},
 	"budget_wasm_raw_bytes":  {"`apic.wasm` raw size", "`x03.wasm_size`"},
 	"budget_wasm_gzip_bytes": {"`apic.wasm` gzip-9 size", "`x03.wasm_size`"},
-	"budget_web_shell_bytes": {"Inspector shell (`html + js + worker + css`)", "`x03.web_size`, `x03.web_dist`"},
+	"budget_web_shell_bytes": {"Self-contained `inspector.min.html` shell", "`x03.web_size`, `x03.web_dist`"},
 }
 
 func (e *env) runDocs(args []string) int {
@@ -282,7 +282,7 @@ func renderInspectorSync(m *exertManifest) string {
 	raw := m.intFact("budget_wasm_raw_bytes")
 	gz := m.intFact("budget_wasm_gzip_bytes")
 	return fmt.Sprintf(
-		"- **Shell budget (`budget_web_shell_bytes`):** `<= %s B` (`%s`) across `html + js + worker + css`, excluding `apic.wasm`.\n"+
+		"- **Shell budget (`budget_web_shell_bytes`):** `<= %s B` (`%s`) for self-contained `inspector.min.html` (inlined CSS, UI JS, and `Blob` Worker), excluding `apic.wasm`.\n"+
 			"- **WASM reactor budgets (`budget_wasm_raw_bytes` / `budget_wasm_gzip_bytes`):** `<= %s B` (`%s`) raw, `<= %s B` (`%s`) gzip-9.",
 		formatCommaInt(shell), formatBinaryBytes(shell),
 		formatCommaInt(raw), formatBinaryBytes(raw),

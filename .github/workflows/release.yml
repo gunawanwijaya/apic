@@ -128,20 +128,19 @@ jobs:
             rm -f "dist/${bin}"
           done
 
-          wasm_asset="apic_${VERSION#v}_wasip1_wasm.wasm"
           GOOS=wasip1 GOARCH=wasm go build -trimpath \
             -ldflags="-s -w -X main.buildVersion=${VERSION}" \
             -buildmode=c-shared \
-            -o "dist/${wasm_asset}" ./cmd/apic
+            -o "dist/apic.wasm" ./cmd/apic
 
           npm --prefix web ci
           stage_dir="$(mktemp -d)"
-          node web/inspector/build.mjs --out "${stage_dir}/inspector" --with-wasm "dist/${wasm_asset}"
-          cp LICENSE README.md "${stage_dir}/inspector/"
-          tar -C "${stage_dir}/inspector" -czf "dist/apic_${VERSION#v}_inspector.tar.gz" .
+          node web/inspector/build.mjs --out "${stage_dir}/inspector" --with-wasm "dist/apic.wasm"
+          cp "${stage_dir}/inspector/inspector.min.html" "dist/inspector.min.html"
           rm -rf "${stage_dir}"
 
-          (cd dist && sha256sum apic_* > checksums.txt)
+          rm -f dist/checksums.txt
+          (cd dist && LC_ALL=C sha256sum -- * > checksums.txt)
 
       - name: Create Draft GitHub Release
         env:

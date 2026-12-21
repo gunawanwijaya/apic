@@ -13,7 +13,7 @@ Single source of truth for hard ceilings, verification gates, corpus targets, an
 | `budget_min_total_cov` | Statement coverage overall (`-race`) | `>= 85%` | `x04.cov` |
 | `budget_wasm_raw_bytes` | `apic.wasm` raw size | `<= 6,815,744 B` (`6.5 MiB`) | `x03.wasm_size` |
 | `budget_wasm_gzip_bytes` | `apic.wasm` gzip-9 size | `<= 1,887,437 B` (`1.8 MiB`) | `x03.wasm_size` |
-| `budget_web_shell_bytes` | Inspector shell (`html + js + worker + css`) | `<= 294,912 B` (`288 KiB`) | `x03.web_size`, `x03.web_dist` |
+| `budget_web_shell_bytes` | Self-contained `inspector.min.html` shell | `<= 294,912 B` (`288 KiB`) | `x03.web_size`, `x03.web_dist` |
 
 ## Exert Catalog (`.exert.jsonl`)
 

@@ -71,7 +71,10 @@ export function startInspectorServer(opts = {}) {
       }
 
       const subUrl = basePath ? rawUrl.slice(basePath.length) : rawUrl;
-      const rel = subUrl === "/" ? "index.html" : subUrl.replace(/^\/+/, "");
+      const defaultDoc = fs.existsSync(path.join(bundleDir, "inspector.min.html"))
+        ? "inspector.min.html"
+        : "index.html";
+      const rel = subUrl === "/" ? defaultDoc : subUrl.replace(/^\/+/, "");
       const target = path.resolve(bundleDir, rel);
       const inside = path.relative(bundleDir, target);
 

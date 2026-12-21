@@ -250,10 +250,21 @@ describe("apic Inspector behavioral & visual-regression CDP suite", () => {
 
   before(async () => {
     assert.ok(
-      fs.existsSync(path.join(bundleDir, "index.html")),
+      fs.existsSync(path.join(bundleDir, "inspector.min.html")),
       "inspector bundle missing (run npm --prefix web run build)",
     );
     assert.ok(fs.existsSync(wasmPath), "apic.wasm missing (run make wasm-size)");
+    for (const sidecar of [
+      "index.html",
+      "inspector.min.js",
+      "worker.min.js",
+      "inspector.min.css",
+    ]) {
+      assert.ok(
+        !fs.existsSync(path.join(bundleDir, sidecar)),
+        `unexpected non-inlined sidecar in bundleDir: ${sidecar}`,
+      );
+    }
     const chromeBin = findChrome();
     assert.ok(chromeBin, "Chrome/Chromium binary not found (set CHROME_BIN)");
 

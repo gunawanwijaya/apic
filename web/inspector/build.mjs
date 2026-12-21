@@ -50,7 +50,7 @@ if (!Number.isInteger(shellBudgetBytes) || shellBudgetBytes <= 0) {
   process.exit(1);
 }
 
-/** @param {Buffer} buf */
+/** @param {Buffer | Uint8Array} buf */
 function shortHash(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
 }
@@ -58,7 +58,7 @@ function shortHash(buf) {
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-await esbuild.build({
+const jsRes = await esbuild.build({
   absWorkingDir: webDir,
   entryPoints: {
     "inspector.min": "inspector/src/ui/main.js",
@@ -70,6 +70,7 @@ await esbuild.build({
   target: "es2022",
   minify: true,
   legalComments: "none",
+  write: false,
 });
 
 const cssRes = await esbuild.build({
@@ -79,22 +80,25 @@ const cssRes = await esbuild.build({
   bundle: true,
   minify: true,
   legalComments: "none",
+  write: false,
 });
-if (cssRes.errors.length > 0) {
+if (jsRes.errors.length > 0 || cssRes.errors.length > 0) {
   process.exit(1);
 }
 
-const jsBytes = fs.readFileSync(path.join(outDir, "inspector.min.js"));
-const wkBytes = fs.readFileSync(path.join(outDir, "worker.min.js"));
-const cssBytes = fs.readFileSync(path.join(outDir, "inspector.min.css"));
-const jsHash = shortHash(jsBytes);
-const wkHash = shortHash(wkBytes);
-const cssHash = shortHash(cssBytes);
+const uiFile = jsRes.outputFiles.find((f) => f.path.endsWith("inspector.min.js"));
+const wkFile = jsRes.outputFiles.find((f) => f.path.endsWith("worker.min.js"));
+const cssFile = cssRes.outputFiles[0];
+if (!uiFile || !wkFile || !cssFile) {
+  console.error("ERROR: esbuild did not return expected in-memory artifacts");
+  process.exit(1);
+}
+
 const shellHash = crypto
   .createHash("sha256")
-  .update(jsBytes)
-  .update(wkBytes)
-  .update(cssBytes)
+  .update(uiFile.contents)
+  .update(wkFile.contents)
+  .update(cssFile.contents)
   .digest("hex")
   .slice(0, 8);
 
@@ -111,27 +115,42 @@ if (withWasm) {
   fs.writeFileSync(path.join(outDir, "apic.wasm"), wasmBytes);
 }
 
+const safeCss = cssFile.text.replace(/<\/(style)/gi, "\\3c /$1 ");
+const safeWorkerJson = JSON.stringify(wkFile.text).replace(/<(?=\/?script|!--)/gi, "\\u003c");
+const safeUiJs = uiFile.text.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "\\x3c!--");
+const bootstrapJs = `{const a=document.getElementById("app");if(a){a.dataset.workerUrl=URL.createObjectURL(new Blob([${safeWorkerJson}],{type:"text/javascript"}));a.dataset.wasmUrl=new URL(a.dataset.wasmUrl||"./apic.wasm",document.baseURI).href;}}\n`;
+const inlineJs = bootstrapJs + safeUiJs;
+const scriptSha256 = crypto.createHash("sha256").update(inlineJs, "utf8").digest("base64");
+
 const htmlSrc = fs.readFileSync(path.join(inspectorDir, "index.html"), "utf8");
+const cspNeedle = "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self';";
+const cssNeedle = '<link rel="stylesheet" href="./inspector.min.css" />';
+const appNeedle = '<div id="app"></div>';
+const jsNeedle = '<script type="module" src="./inspector.min.js"></script>';
+for (const needle of [cspNeedle, cssNeedle, appNeedle, jsNeedle]) {
+  if (!htmlSrc.includes(needle)) {
+    console.error(`ERROR: index.html template missing expected anchor: ${needle}`);
+    process.exit(1);
+  }
+}
+
 const htmlOut = htmlSrc
-  .replace("./inspector.min.css", `./inspector.min.css?v=${cssHash}`)
-  .replace("./inspector.min.js", `./inspector.min.js?v=${jsHash}`)
   .replace(
-    '<div id="app"></div>',
-    `<div id="app" data-worker-url="./worker.min.js?v=${wkHash}" data-wasm-url="./apic.wasm?v=${wasmHash}"></div>`,
-  );
-const htmlPath = path.join(outDir, "index.html");
-fs.writeFileSync(htmlPath, htmlOut, "utf8");
+    cspNeedle,
+    () => `script-src 'sha256-${scriptSha256}' 'wasm-unsafe-eval'; worker-src 'self' blob:;`,
+  )
+  .replace(cssNeedle, () => `<style>${safeCss}</style>`)
+  .replace(appNeedle, () => `<div id="app" data-wasm-url="./apic.wasm?v=${wasmHash}"></div>`)
+  .replace(jsNeedle, () => `<script type="module">${inlineJs}</script>`);
 
-const totalBytes =
-  Buffer.byteLength(htmlOut, "utf8") +
-  jsBytes.byteLength +
-  wkBytes.byteLength +
-  cssBytes.byteLength;
+const outHtmlPath = path.join(outDir, "inspector.min.html");
+fs.writeFileSync(outHtmlPath, htmlOut, "utf8");
 
+const totalBytes = Buffer.byteLength(htmlOut, "utf8");
 console.log(
-  `[inspector build] out=${path.relative(repoRoot, outDir) || "."} hash=${shellHash} html=${Buffer.byteLength(htmlOut)}B js=${jsBytes.byteLength}B worker=${wkBytes.byteLength}B css=${cssBytes.byteLength}B shell=${totalBytes}B/${shellBudgetBytes}B${wasmLen ? ` wasm=${wasmLen}B(${wasmHash})` : ""}`,
+  `[inspector build] out=${path.relative(repoRoot, outHtmlPath)} hash=${shellHash} js=${uiFile.contents.byteLength}B worker=${wkFile.contents.byteLength}B css=${cssFile.contents.byteLength}B html=${totalBytes}B/${shellBudgetBytes}B${wasmLen ? ` wasm=${wasmLen}B(${wasmHash})` : ""}`,
 );
 if (totalBytes > shellBudgetBytes) {
-  console.error(`ERROR: shell bundle exceeded ${shellBudgetBytes}B budget`);
+  console.error(`ERROR: inspector.min.html exceeded ${shellBudgetBytes}B budget`);
   process.exit(1);
 }
